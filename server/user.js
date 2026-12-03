@@ -16,8 +16,18 @@ const fs = require('fs');
 const path = require('path');
 const http = require('http');
 const users = require('./users');
+const db = require('./db');
 
 function rand() { return crypto.randomBytes(9).toString('base64url'); }
+
+function defaultPort() {
+  if (process.env.PORT) return process.env.PORT;
+  try {
+    const p = fs.readFileSync(path.join(users.DATA_DIR, 'port'), 'utf8').trim();
+    if (/^\d+$/.test(p)) return p;
+  } catch (e) { /* ignore */ }
+  return 8080;
+}
 
 function main() {
   const [cmd, arg1, arg2] = process.argv.slice(2);
@@ -35,10 +45,11 @@ function main() {
       break;
     }
     case 'add': {
-      if (!arg1) { console.log('用法: node server/user.js add <用户名> [密码]'); process.exit(1); }
+      if (!arg1) { console.log('用法: node server/user.js add <管理员用户名> [密码]'); process.exit(1); }
       const pw = arg2 || rand();
       const u = users.createUser(arg1, pw, 'admin');
-      console.log('已创建用户:', u.username);
+      users.appendAudit({ actor: 'cli', action: 'account.admin.create', target: u.username, details: { via: 'cli' } });
+      console.log('已创建管理员:', u.username);
       console.log('密码:', pw);
       console.log('(密码只显示这一次, 请记好)');
       break;
@@ -51,6 +62,7 @@ function main() {
       }
       const pw = password || rand();
       const u = users.createUser(username, pw, 'user', { ownerAdmin: owner });
+      users.appendAudit({ actor: 'cli', action: 'account.user.create', target: u.username, details: { ownerAdmin: u.ownerAdmin, via: 'cli' } });
       console.log('已创建普通用户:', u.username);
       console.log('归属管理员:', u.ownerAdmin);
       console.log('密码:', pw);
@@ -61,6 +73,7 @@ function main() {
       if (!arg1) { console.log('用法: node server/user.js passwd <用户名> [密码]'); process.exit(1); }
       const pw = arg2 || rand();
       users.setPassword(arg1, pw);
+      users.appendAudit({ actor: 'cli', action: 'account.password.reset', target: arg1, details: { via: 'cli' } });
       console.log('已改密码:', arg1);
       console.log('新密码:', pw);
       console.log('(密码只显示这一次, 请记好)');
@@ -69,6 +82,9 @@ function main() {
     case 'del': {
       if (!arg1) { console.log('用法: node server/user.js del <用户名>'); process.exit(1); }
       const u = users.deleteUser(arg1);
+      try { fs.rmSync(db.scopeDir(u.username), { recursive: true, force: true }); }
+      catch (e) { /* ignore */ }
+      users.appendAudit({ actor: 'cli', action: 'account.delete', target: u.username, details: { ownerAdmin: u.ownerAdmin || null, via: 'cli' } });
       console.log('已删除用户:', u.username);
       break;
     }
@@ -76,7 +92,7 @@ function main() {
     case 'unlock': {
       // 锁定状态在【运行中的服务进程】内存里, 所以必须通过 HTTP 问它,
       // 不能直接改本地 Map (那是另一个进程的副本)。
-      const url = process.env.QUOTE_URL || ('http://127.0.0.1:' + (process.env.PORT || 8792));
+      const url = process.env.QUOTE_URL || ('http://127.0.0.1:' + defaultPort());
       const tokenFile = path.join(users.DATA_DIR, 'admin.token');
       if (!fs.existsSync(tokenFile)) {
         console.log('找不到管理令牌:', tokenFile);
@@ -122,7 +138,7 @@ function main() {
     default:
       console.log('用户管理');
       console.log('  node server/user.js list');
-      console.log('  node server/user.js add <用户名> [密码]');
+      console.log('  node server/user.js add <管理员用户名> [密码]');
       console.log('  node server/user.js add-user <管理员> <用户名> [密码]');
       console.log('  node server/user.js passwd <用户名> [密码]');
       console.log('  node server/user.js del <用户名>');

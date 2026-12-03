@@ -67,31 +67,49 @@ def main():
         print(f"报价表不存在: {src}", file=sys.stderr)
         return 3
 
-    # XLSX 是 ZIP。先检查解压后总大小，避免压缩炸弹把 openpyxl/磁盘拖死。
+    # XLSX 是 ZIP。不仅检查中央目录声明大小，还实际流式解压校验真实字节数，
+    # 防止恶意伪造中央目录 file_size 的压缩炸弹绕过限制。
     try:
         max_uncompressed_mb = max(
-            1, int(os.environ.get("QUOTE_IMPORT_MAX_UNCOMPRESSED_MB", "500") or "500")
+            1, int(os.environ.get("QUOTE_IMPORT_MAX_UNCOMPRESSED_MB", "256") or "256")
         )
     except ValueError:
         print("QUOTE_IMPORT_MAX_UNCOMPRESSED_MB 必须是整数", file=sys.stderr)
         return 2
+    max_uncompressed_bytes = max_uncompressed_mb * 1024 * 1024
     try:
         with zipfile.ZipFile(src) as zf:
             infos = zf.infolist()
-            total_size = sum(max(0, i.file_size) for i in infos)
+            declared_size = sum(max(0, i.file_size) for i in infos)
             if any(i.flag_bits & 0x1 for i in infos):
                 print("不支持加密的 XLSX 文件", file=sys.stderr)
                 return 8
-    except zipfile.BadZipFile:
+            if declared_size > max_uncompressed_bytes:
+                print(
+                    f"XLSX 解压后超过限制 {max_uncompressed_mb} MB "
+                    f"(声明 {declared_size / 1024 / 1024:.1f} MB)",
+                    file=sys.stderr,
+                )
+                return 9
+            actual_size = 0
+            for info in infos:
+                if info.is_dir():
+                    continue
+                with zf.open(info, "r") as member:
+                    while True:
+                        chunk = member.read(65536)
+                        if not chunk:
+                            break
+                        actual_size += len(chunk)
+                        if actual_size > max_uncompressed_bytes:
+                            print(
+                                f"XLSX 实际解压体积超过限制 {max_uncompressed_mb} MB",
+                                file=sys.stderr,
+                            )
+                            return 9
+    except (zipfile.BadZipFile, RuntimeError, ValueError):
         print("文件不是有效的 XLSX/ZIP", file=sys.stderr)
         return 8
-    if total_size > max_uncompressed_mb * 1024 * 1024:
-        print(
-            f"XLSX 解压后超过限制 {max_uncompressed_mb} MB "
-            f"(实际 {total_size / 1024 / 1024:.1f} MB)",
-            file=sys.stderr,
-        )
-        return 9
 
     # 告诉各抽取脚本数据源在哪
     with open(os.path.join(HERE, "源文件路径.txt"), "w", encoding="utf-8") as f:

@@ -386,8 +386,9 @@ createApp({
                                stepDone: 0, stepName: '', label: '', elapsed: 0, steps: [] });
     const welState = ref(''), welLog = ref(''), welReport = ref('');
     const impBtn = ref(null), welBtn = ref(null);
-    const impFile = ref(null);
+    const impFile = ref(null), welFile = ref(null);
     let impTimer = null;
+    let impIsWelcome = false;
 
     // 新增费率档
     const n = reactive({ sheet:'', country:'', zone:'', line:'', attr:'', mode:'band',
@@ -611,7 +612,11 @@ createApp({
         const rows = (j.rows || []).filter(r => {
           if (fSheet.value && r.sheet !== fSheet.value) return false;
           if (fCountry.value && r.country !== fCountry.value) return false;
-          if (fAttr.value && fAttr.value !== '__general__' && r.attr !== fAttr.value) return false;
+          if (fAttr.value === '__general__') {
+            if (String(r.attr || '') !== '') return false;
+          } else if (fAttr.value && r.attr !== fAttr.value) {
+            return false;
+          }
           if (!kw) return true;
           return [r.sheet, r.country, r.zone, r.line, r.attr, r.mode, r.div, r.src]
             .join(' ').toLowerCase().includes(kw);
@@ -637,7 +642,7 @@ createApp({
         const d = new Date();
         const stamp = d.getFullYear() + String(d.getMonth() + 1).padStart(2, '0')
                     + String(d.getDate()).padStart(2, '0');
-        a2.download = `体积数-${me.user || 'admin'}-${stamp}.csv`;
+        a2.download = `体积数-${(me.value && me.value.user) || 'admin'}-${stamp}.csv`;
         document.body.appendChild(a2); a2.click();
         setTimeout(() => { URL.revokeObjectURL(a2.href); a2.remove(); }, 1000);
         toast(`已导出 ${rows.length} 个渠道组的体积数`);
@@ -670,11 +675,16 @@ createApp({
     async function saveRow(r) {
       r._msg = '保存中…'; r._msgErr = false;
       const patch = {};
-      if (r._price !== '') patch.price = Number(r._price);
-      if (r._fee !== '') patch.fee = Number(r._fee);
+      const dp = r._price !== '' && Math.abs(Number(r._price) - (r.price || 0)) > 1e-9;
+      const df = r._fee !== '' && Math.abs(Number(r._fee) - (r.fee || 0)) > 1e-9;
+      if (dp) patch.price = Number(r._price);
+      if (df) patch.fee = Number(r._fee);
       // 体积数改了? 这一格是渠道组级别的, 整组一起变
       const divChanged = r._div !== '' && r.div != null
         && Math.abs(Number(r._div) - Number(r.div)) > 1e-9;
+      if (!Object.keys(patch).length && !divChanged) {
+        r._dirty = false; r._msg = ''; return;
+      }
       try {
         if (Object.keys(patch).length) {
           const res = await A.api('/api/rates/' + r.id, { method: 'PUT', body: patch });
@@ -686,11 +696,14 @@ createApp({
         if (divChanged) {
           const dres = await A.api('/api/divs', { method: 'PUT', body: { key: r.divKey, div: Number(r._div) } });
           r.div = dres.div; r._div = dres.div; r.divSrc = dres.src; r.divUncertain = false;
-          // 同一组的其它档位也变了 —— 一起刷新, 不然会显示旧值
-          for (const o of rows.value) {
+          // 同一组的其它档位也变了 —— 遍历分组摊平后的 allRows.value 一起刷新
+          for (const o of allRows.value) {
             if (o.divKey === r.divKey) {
               o.div = dres.div; o._div = dres.div; o.divSrc = dres.src; o.divUncertain = false;
-              if (o !== r) { o._dirty = false; o._msg = '已同步 ✓'; }
+              if (o !== r) {
+                markDirty(o);
+                if (!o._dirty) o._msg = '已同步 ✓';
+              }
             }
           }
           rev.value = dres.rev;
@@ -712,6 +725,8 @@ createApp({
         const res = await A.api('/api/rates/' + r.id + '/lock', { method: 'PUT', body: { locked: want } });
         r.locked = want;
         lockCount.value = res.count;
+        const grp = groups.value.find(g => g.sheet === r.sheet);
+        if (grp) grp.locked = (grp.rows || []).filter(x => x.locked).length;
       } catch (e) {
         loadErr.value = '操作失败: ' + e.message;
       }
@@ -749,10 +764,10 @@ createApp({
     async function uploadTable(file, isWelcome) {
       const state = isWelcome ? welState : impState;
       const log = isWelcome ? welLog : impLog;
-      const btn = isWelcome ? welBtn : impBtn;
+      const btnRef = isWelcome ? welBtn : impBtn;
       if (!file) { state.value = '先选一个 .xlsx 文件'; return; }
       if (!/\.xlsx$/i.test(file.name)) { state.value = '只支持 .xlsx'; return; }
-      if (btn) btn.disabled = true;
+      if (btnRef.value) btnRef.value.disabled = true;
       state.value = `正在上传 ${file.name} (${(file.size / 1048576).toFixed(1)} MB)…`;
       log.value = '';
       impProg.show = true; impProg.pct = 0; impProg.step = 0; impProg.stepDone = 0;
@@ -772,7 +787,7 @@ createApp({
         pollImport(isWelcome);
       } catch (e) {
         state.value = '上传失败: ' + e.message;
-        if (btn) btn.disabled = false;
+        if (btnRef.value) btnRef.value.disabled = false;
       }
     }
     // pipeline 的 7 个步骤 (和 run_pipeline.py 的 STEPS 一致)
@@ -797,47 +812,50 @@ createApp({
       }
     }
 
-    // 标签页切到后台时, 浏览器的 setInterval 会被节流 (可能到 1 分钟一次),
-    // 进度条看着像卡住。切回前台立刻拉一次状态。
-    document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible' && impTimer) {
-        impTimer = setInterval(pollImport, 2000);
-        pollImport();
-      }
-    });
-
-    function pollImport(isWelcome) {
+    async function fetchImportOnce(isWelcome) {
       const state = isWelcome ? welState : impState;
       const log = isWelcome ? welLog : impLog;
-      const btn = isWelcome ? welBtn : impBtn;
+      const btnRef = isWelcome ? welBtn : impBtn;
+      let j;
+      try { j = await A.api('/api/import-status'); } catch (e) { return; }
+      log.value = (j.log || []).join('\n');
+      if (j.state === 'running') {
+        applyProgress(j);
+        state.value = '正在处理…';
+        return;
+      }
+      if (impTimer) { clearInterval(impTimer); impTimer = null; }
+      if (btnRef.value) btnRef.value.disabled = false;
+      if (j.state === 'done') { applyProgress(j); impProg.pct = 100; }
+      if (j.state === 'failed' || j.state === 'expired') {
+        state.value = '失败: ' + (j.error || '未知错误');
+        applyProgress(j);
+        return;
+      }
+      if (j.state !== 'done') return;
+      const r = j.result || {};
+      const rep = r.report || {};
+      const c = rep.counts || {};
+      state.value = `完成 · 数据版本 v${r.rev} · 价格更新 ${c.changed || 0} · 新增渠道档 ${c.added || 0} · 移除 ${c.removed || 0}`
+        + (r.lockedPreserved ? ` · 锁定保留 ${r.lockedPreserved} 档` : '');
+      const html = buildReport(rep);
+      if (isWelcome) welReport.value = html; else impReport.value = html;
+      await loadAll();
+      await fillFilters();
+    }
+
+    // 标签页切到后台时, 浏览器的 setInterval 会被节流; 切回前台立刻拉一次状态，不再重复创建 interval。
+    function onVisibilityChange() {
+      if (document.visibilityState === 'visible' && impTimer) {
+        fetchImportOnce(impIsWelcome);
+      }
+    }
+
+    function pollImport(isWelcome) {
+      impIsWelcome = !!isWelcome;
       if (impTimer) clearInterval(impTimer);
-      impTimer = setInterval(async () => {
-        let j;
-        try { j = await A.api('/api/import-status'); } catch (e) { return; }
-        log.value = (j.log || []).join('\n');
-        if (j.state === 'running') {
-          applyProgress(j);
-          state.value = '正在处理…';
-          return;
-        }
-        if (j.state === 'done') { applyProgress(j); impProg.pct = 100; }
-        clearInterval(impTimer); impTimer = null;
-        if (btn) btn.disabled = false;
-        if (j.state === 'failed') {
-          state.value = '失败: ' + (j.error || '未知错误');
-          applyProgress(j);
-          return;
-        }
-        const r = j.result || {};
-        const rep = r.report || {};
-        const c = rep.counts || {};
-        state.value = `完成 · 数据版本 v${r.rev} · 价格更新 ${c.changed || 0} · 新增渠道档 ${c.added || 0} · 移除 ${c.removed || 0}`
-          + (r.lockedPreserved ? ` · 锁定保留 ${r.lockedPreserved} 档` : '');
-        const html = buildReport(rep);
-        if (isWelcome) welReport.value = html; else impReport.value = html;
-        await loadAll();
-        await fillFilters();
-      }, 2000);
+      impTimer = setInterval(() => fetchImportOnce(impIsWelcome), 2000);
+      fetchImportOnce(impIsWelcome);
     }
 
     function buildReport(rep) {
@@ -964,10 +982,12 @@ createApp({
     }
     onMounted(async () => {
       document.addEventListener('keydown', onKey);
+      document.addEventListener('visibilitychange', onVisibilityChange);
       try { await afterLogin(); } catch (e) { logged.value = false; }
     });
     onUnmounted(() => {
       document.removeEventListener('keydown', onKey);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       if (impTimer) clearInterval(impTimer);
     });
 
@@ -976,7 +996,7 @@ createApp({
       isOpen, toggleGroup, expandAll, collapseAll, colspan, openCount, chgBadge, chgSpark, showPwd, loadErr,
       q, fSheet, fCountry, fAttr, sheetOpts, countryOpts, attrOpts,
       showImport, showAdd, showWelcome,
-      impState, impLog, impReport, impBtn, welState, welLog, welReport, welBtn,
+      impState, impLog, impReport, impBtn, impFile, welState, welLog, welReport, welBtn, welFile,
       impProg, IMP_STEPS,
       n, addMsg, addErr, lockCount,
       countText, lockCountText, MODE_CN, toasts, chips, clearChip, clearAllFilters, updatedText,

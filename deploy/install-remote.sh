@@ -27,12 +27,26 @@ if [ -z "$TARGET" ] || [ -z "$DOMAIN" ]; then
   echo "  例: bash deploy/install-remote.sh root@1.2.3.4 quote.example.com"
   exit 1
 fi
+if ! printf '%s' "$DOMAIN" | grep -Eq '^[A-Za-z0-9.-]+$'; then
+  echo "域名不合法: $DOMAIN" >&2
+  exit 1
+fi
+if [ -n "$DIR" ] && ! printf '%s' "$DIR" | grep -Eq '^/[A-Za-z0-9._/-]+$'; then
+  echo "安装目录路径不合法: $DIR" >&2
+  exit 1
+fi
+if [ -n "$SKIP_SSL" ] && [ "$SKIP_SSL" != "skip-ssl" ]; then
+  echo "第四个参数只允许为空或 skip-ssl: $SKIP_SSL" >&2
+  exit 1
+fi
 
 LOCAL="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-RELEASE_HOST="${QUOTE_RELEASE_HOST:-root@169.40.117.164}"
-RELEASE_DIR="/root/quote-release"
-SSH_OPTS="-o StrictHostKeyChecking=accept-new"
-WORK="/tmp/quote-remote-$$"
+RELEASE_HOST="${QUOTE_RELEASE_HOST:-}"
+RELEASE_DIR="${QUOTE_RELEASE_DIR:-/root/quote-release}"
+SSH_OPTS=(-o StrictHostKeyChecking=accept-new)
+WORK="$(mktemp -d /tmp/quote-remote.XXXXXX)"
+cleanup() { rm -rf -- "$WORK"; }
+trap cleanup EXIT
 
 echo "=== 远程安装 ==="
 echo "    目标: $TARGET"
@@ -50,40 +64,37 @@ elif [ -f "$RELEASE_DIR/quote-install-latest.tar.gz" ]; then
   PKG="$RELEASE_DIR/quote-install-latest.tar.gz"
   echo "    用发布目录: $PKG"
 else
-  mkdir -p "$WORK"
+  if [ -z "$RELEASE_HOST" ]; then
+    echo "!! 本地没有安装包，请设置环境变量 QUOTE_RELEASE_HOST=user@release-host 指定发布机" >&2
+    exit 1
+  fi
   PKG="$WORK/quote-install-latest.tar.gz"
   echo "    从发布服务器拉: $RELEASE_HOST"
-  scp $SSH_OPTS -q "$RELEASE_HOST:$RELEASE_DIR/quote-install-latest.tar.gz" "$PKG"
+  scp "${SSH_OPTS[@]}" -q "$RELEASE_HOST:$RELEASE_DIR/quote-install-latest.tar.gz" "$PKG"
   echo "    拉好了 ($(du -h "$PKG" | cut -f1))"
 fi
 
 # ---------- 2. 传过去 ----------
 echo
 echo "[2/4] 传到 $TARGET"
-scp $SSH_OPTS -q "$PKG" "$TARGET:/tmp/quote-install-latest.tar.gz"
+scp "${SSH_OPTS[@]}" -q "$PKG" "$TARGET:/tmp/quote-install-latest.tar.gz"
 echo "    传好了"
 
 # ---------- 3. 远程安装 ----------
 echo
 echo "[3/4] 在 $TARGET 上安装"
-if [ -n "$DIR" ]; then
-  INSTALL_ARGS="'$DOMAIN' '$DIR' '$SKIP_SSL'"
-else
-  INSTALL_ARGS="'$DOMAIN' '' '$SKIP_SSL'"
-fi
-ssh $SSH_OPTS "$TARGET" "
-set -e
+ssh "${SSH_OPTS[@]}" "$TARGET" bash -s -- "$DOMAIN" "$DIR" "$SKIP_SSL" <<'REMOTE_EOF'
+set -euo pipefail
 mkdir -p /opt/quote
 tar xzf /tmp/quote-install-latest.tar.gz -C /opt/quote
 cd /opt/quote
-bash deploy/install.sh $INSTALL_ARGS
-"
+bash deploy/install.sh "$1" "$2" "$3"
+REMOTE_EOF
 
 # ---------- 4. 清理 ----------
 echo
 echo "[4/4] 清理临时文件"
-ssh $SSH_OPTS "$TARGET" "rm -f /tmp/quote-install-latest.tar.gz" || true
-rm -rf "$WORK"
+ssh "${SSH_OPTS[@]}" "$TARGET" "rm -f /tmp/quote-install-latest.tar.gz" || true
 
 echo
 echo "=========================================================="

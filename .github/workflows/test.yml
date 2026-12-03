@@ -26,4 +26,4 @@ jobs:
       - name: Python syntax
         run: python -m compileall -q 脚本 deploy
       - name: Shell syntax
-        run: bash -n deploy/install.sh deploy/bootstrap.sh deploy/release.sh deploy/backup.sh docker/entrypoint.sh
+        run: bash -n deploy/install.sh deploy/bootstrap.sh deploy/deploy.sh deploy/release.sh deploy/fetch-release.sh deploy/install-remote.sh deploy/push-github.sh deploy/backup.sh docker/entrypoint.sh

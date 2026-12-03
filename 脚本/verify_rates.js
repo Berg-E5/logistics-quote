@@ -76,34 +76,31 @@ function calcSimple(group, tiers, inp, rule, extra) {
     : (rule && rule.minKg != null ? Number(rule.minKg) : null);
   const maxKg = rule && rule.maxKg != null ? Number(rule.maxKg) : null;
   const wOk = (minKg == null || kg >= minKg) && (maxKg == null || kg <= maxKg);
-  // 实重超范围: 原表 G 列判「超尺寸」就不可发; 只看体积重的渠道则按体积重计费
+  // 实重超范围: 有 rule 且 weightBlocks 或无 rule 但低于 countryMinKg -> 不可发; 其余按体积重计费
   let effKg = kg;
   if (!wOk) {
-    if (rule && rule.weightBlocks) return null;   // 不可发
+    if ((rule && rule.weightBlocks) || (!rule && group.countryMinKg != null && kg < Number(group.countryMinKg))) {
+      return null;
+    }
     effKg = 0;
   }
   const chg = Math.max(effKg, volKg);
 
-  // 档位匹配
+  // 档位匹配 (与 engine.js 一致: 单档匹配 + dedupeBands 微缝隙桥接)
   let freight = 0, fee = 0, matched = false;
   const mode = group.mode;
-  if (mode === 'band' || mode === 'divider') {
-    const hits = tiers.filter(t => t.mode === mode && t.lo <= chg + EPS && t.hi >= chg - EPS);
-    if (hits.length) {
-      matched = true;
-      freight = hits.reduce((s, t) => s + (t.price || 0), 0) * chg;
-      fee = hits.reduce((s, t) => s + (t.fee || 0), 0);
-    }
-  } else if (mode === 'firstnext') {
-    const hits = tiers.filter(t => t.mode === 'firstnext' && t.lo <= chg + EPS && t.hi >= chg - EPS);
-    if (hits.length) {
-      matched = true;
-      const t = hits[0];
-      const fkg = t.first_kg || 0, nkg = t.next_kg || 0;
+  const hit = engine.matchTier(tiers, mode, chg);
+  if (hit) {
+    matched = true;
+    if (mode === 'firstnext') {
+      const fkg = hit.first_kg || 0, nkg = hit.next_kg || 0;
       let units = Math.max(0, chg - fkg);
       if (nkg > 0) units = Math.ceil(r9(units / nkg));
-      freight = (t.price || 0) + (t.nextkg || 0) * units;
-      fee = hits.reduce((s, x) => s + (x.fee || 0), 0);
+      freight = (hit.price || 0) + (hit.nextkg || 0) * units;
+      fee = hit.fee || 0;
+    } else {
+      freight = (hit.price || 0) * chg;
+      fee = hit.fee || 0;
     }
   }
   if (!matched) return null;

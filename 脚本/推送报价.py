@@ -41,15 +41,19 @@ def read_cfg():
     4. 后台地址.txt 的第三行 (旧格式, 用过一次就会提示删掉)
     """
     url = user = pw = None
+    legacy_pw = None
     if os.path.exists(CFG):
-        lines = [l.strip() for l in open(CFG, encoding="utf-8").read().split("\n")
-                 if l.strip()]
+        with open(CFG, encoding="utf-8") as f:
+            lines = [l.strip() for l in f.read().split("\n") if l.strip()]
         if len(lines) > 0:
             url = lines[0]
         if len(lines) > 1:
             user = lines[1]
         if len(lines) > 2:
-            pw = lines[2]          # 旧格式: 明文密码
+            legacy_pw = lines[2]   # 旧格式: 明文密码
+    env_pw = os.environ.get("QUOTE_ADMIN_PASSWORD")
+    if env_pw:
+        pw = env_pw
     if "--url" in sys.argv:
         i = sys.argv.index("--url")
         if i + 1 < len(sys.argv): url = sys.argv[i + 1]
@@ -59,15 +63,14 @@ def read_cfg():
     if "--pass" in sys.argv:
         i = sys.argv.index("--pass")
         if i + 1 < len(sys.argv): pw = sys.argv[i + 1]
-    env_pw = os.environ.get("QUOTE_ADMIN_PASSWORD")
-    if env_pw:
-        pw = env_pw
+    if not pw and legacy_pw:
+        pw = legacy_pw
     if not pw:
         try:
             import getpass
-            pw = getpass.getpass("请输入 %s 的密码: " % user)
+            pw = getpass.getpass("请输入 %s 的密码: " % (user or "admin"))
         except Exception:
-            pw = input("请输入 %s 的密码: " % user)
+            pw = input("请输入 %s 的密码: " % (user or "admin"))
     return url, user, pw
 
 
@@ -117,23 +120,16 @@ def push(url, data):
 def main():
     url, user, pw = read_cfg()
     if os.path.exists(CFG):
-        lines = [l.strip() for l in open(CFG, encoding="utf-8").read().split("\n") if l.strip()]
-        if len(lines) > 2 and lines[2] == pw:
+        with open(CFG, encoding="utf-8") as f:
+            lines = [l.strip() for l in f.read().split("\n") if l.strip()]
+        if len(lines) > 2:
             print("提示: 后台地址.txt 里存着明文密码, 已帮你删掉这一行。")
-            open(CFG, "w", encoding="utf-8").write("\n".join(lines[:2]) + "\n")
-    args = sys.argv[1:]
-    for i, a in enumerate(args):
-        if a == "--url" and i + 1 < len(args):
-            url = args[i + 1]
-        if a == "--user" and i + 1 < len(args):
-            user = args[i + 1]
-        if a == "--pass" and i + 1 < len(args):
-            pw = args[i + 1]
+            with open(CFG, "w", encoding="utf-8") as f:
+                f.write("\n".join(lines[:2]) + "\n")
     if not url:
         sys.exit("没找到后台地址。请在 脚本\\后台地址.txt 写第一行, 或用 --url 指定。")
     if not user or not pw:
-        sys.exit("没找到账号密码。请在 脚本\\后台地址.txt 写第二、三行 "
-                 "(用户名 / 密码), 或用 --user / --pass 指定。")
+        sys.exit("没找到账号密码。请在 脚本\\后台地址.txt 写用户名或用 --user / --pass / QUOTE_ADMIN_PASSWORD 指定。")
 
     print(f"目标后台: {url}")
     print(f"账号: {user}")

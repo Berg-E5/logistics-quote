@@ -198,6 +198,9 @@
   }
   function confirmAction(options) {
     const opts = typeof options === 'string' ? { message: options } : (options || {});
+    if (confirmState.value) {
+      confirmState.value.resolve(false);
+    }
     return new Promise(resolve => {
       confirmState.value = {
         title: opts.title || '请确认',
@@ -327,9 +330,15 @@
       const themeOpen = ref(false);
       function toggle(e) { e.stopPropagation(); open.value = !open.value; }
       function toggleTheme(e) { e.stopPropagation(); themeOpen.value = !themeOpen.value; }
-      document.addEventListener('click', () => { open.value = false; themeOpen.value = false; });
+      function onDocClick() { open.value = false; themeOpen.value = false; }
+      function onDocKey(e) { if (e.key === 'Escape') { open.value = false; themeOpen.value = false; } }
       onMounted(() => {
-        document.addEventListener('keydown', e => { if (e.key === 'Escape') { open.value = false; themeOpen.value = false; } });
+        document.addEventListener('click', onDocClick);
+        document.addEventListener('keydown', onDocKey);
+      });
+      onUnmounted(() => {
+        document.removeEventListener('click', onDocClick);
+        document.removeEventListener('keydown', onDocKey);
       });
       const roleCn = computed(() =>
         props.role === 'admin' ? (props.system ? '总管理员' : '管理员') : '普通用户');
@@ -371,7 +380,7 @@
         <span class="badge" :class="{show: badge > 0}">{{ badge > 99 ? '99+' : badge }}</span>
         <button v-if="refresh" @click="emit('refresh')">刷新</button>
         <span class="thememenu">
-          <button class="themechip" @click="toggleTheme" aria-haspopup="true" aria-expanded="false">
+          <button class="themechip" @click="toggleTheme" aria-haspopup="true" :aria-expanded="String(themeOpen)">
             <span class="th-sym">{{ THEME_SYM[themeMode] }}</span>
             <span class="th-cur">{{ THEME_LABEL[themeMode] }}</span>
             <span class="caret">▾</span>
@@ -400,9 +409,13 @@
               <div class="dd-role">{{ roleCn }}</div>
             </div>
             <a class="dd-item" href="/"><span>前台报价</span></a>
-            <a class="dd-item" href="/admin" v-if="role === 'admin'"><span>后台改价</span></a>
+            <a class="dd-item" href="/admin/overview" v-if="role === 'admin'"><span>工作区总览</span></a>
+            <a class="dd-item" href="/admin" v-if="role === 'admin'"><span>价格表管理</span></a>
+            <a class="dd-item" href="/admin/import" v-if="role === 'admin'"><span>导入中心</span></a>
+            <a class="dd-item" href="/admin/users" v-if="role === 'admin'"><span>成员管理</span></a>
             <a class="dd-item" href="/admin/changes" v-if="role === 'admin'"><span>改动记录</span></a>
-            <a class="dd-item" href="/admin/users" v-if="role === 'admin'"><span>用户管理</span></a>
+            <a class="dd-item" href="/admin/workspaces" v-if="role === 'admin' && system"><span>管理员与工作区</span></a>
+            <a class="dd-item" href="/admin/security" v-if="role === 'admin' && system"><span>登录与安全</span></a>
             <div class="dd-sep"></div>
             <button class="dd-item" @click="emit('password')"><span>修改密码</span></button>
             <button class="dd-item danger" @click="emit('logout')"><span>退出登录</span></button>

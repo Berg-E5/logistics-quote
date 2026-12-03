@@ -1,10 +1,11 @@
 'use strict';
 
 const {
-  app, BrowserWindow, Menu, dialog, ipcMain, shell,
+  app, BrowserWindow, Menu, clipboard, dialog, ipcMain, shell,
 } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
+const { pathToFileURL } = require('node:url');
 
 const APP_NAME = '物流报价';
 const APP_ID = 'com.berg.logisticsquote';
@@ -109,6 +110,14 @@ async function verifyRemoteServer(serverUrl) {
     throw new Error(`无法连接中央服务器: ${e.message}`);
   }
   if (!res.ok) throw new Error(`中央服务器返回 HTTP ${res.status}`);
+  try {
+    if (res.url && new URL(res.url).protocol !== 'https:') {
+      throw new Error('中央服务器重定向到了非 HTTPS 地址，已拒绝连接');
+    }
+  } catch (e) {
+    if (e.message && e.message.includes('非 HTTPS')) throw e;
+    throw new Error('中央服务器响应地址无效');
+  }
   let body;
   try { body = await res.json(); }
   catch (e) { throw new Error('填写的地址不是物流报价服务器'); }
@@ -182,7 +191,7 @@ async function checkForUpdates(options) {
   if (updateCheckPromise) return updateCheckPromise;
   updateCheckPromise = (async () => {
     const cached = settings?.saved?.lastUpdateRelease;
-    const cacheAge = Date.now() - Date.parse(settings?.saved?.lastUpdateCheckAt || 0);
+    const cacheAge = Date.now() - Date.parse(settings?.saved?.lastUpdateCheckAt || '');
     let latest = cached;
     if (opts.manual || !latest || !Number.isFinite(cacheAge) || cacheAge >= UPDATE_CHECK_MS) {
       latest = await fetchLatestRelease();
@@ -292,9 +301,23 @@ function showServerSetup(options) {
   });
 }
 
+function isBundledPage(rawUrl, filename) {
+  try {
+    const parsed = new URL(String(rawUrl || ''));
+    if (parsed.protocol !== 'file:') return false;
+    const expected = pathToFileURL(path.join(__dirname, filename)).pathname;
+    if (process.platform === 'win32') {
+      return decodeURIComponent(parsed.pathname).toLowerCase() === decodeURIComponent(expected).toLowerCase();
+    }
+    return decodeURIComponent(parsed.pathname) === decodeURIComponent(expected);
+  } catch (e) {
+    return false;
+  }
+}
+
 ipcMain.handle('admin-setup:submit', async (event, payload) => {
   const senderUrl = event.senderFrame?.url || '';
-  if (!senderUrl.startsWith('file://')) {
+  if (!isBundledPage(senderUrl, 'setup.html')) {
     return { ok: false, error: '非法请求来源' };
   }
   if (!setupResolver) return { ok: false, error: '设置窗口已经关闭' };
@@ -315,7 +338,7 @@ ipcMain.handle('admin-setup:submit', async (event, payload) => {
 });
 
 ipcMain.on('admin-setup:cancel', event => {
-  if ((event.senderFrame?.url || '').startsWith('file://') && setupWindow) {
+  if (isBundledPage(event.senderFrame?.url, 'setup.html') && setupWindow) {
     setupWindow.close();
   }
 });
@@ -341,13 +364,18 @@ async function retryRemoteConnection() {
 }
 
 ipcMain.on('connection:retry', event => {
-  if (!(event.senderFrame?.url || '').startsWith('file://')) return;
+  if (!isBundledPage(event.senderFrame?.url, 'connection.html')) return;
   retryRemoteConnection();
 });
 
 ipcMain.on('connection:settings', event => {
-  if (!(event.senderFrame?.url || '').startsWith('file://')) return;
+  if (!isBundledPage(event.senderFrame?.url, 'connection.html')) return;
   changeConnection();
+});
+
+ipcMain.on('connection:copy', (event, text) => {
+  if (!isBundledPage(event.senderFrame?.url, 'connection.html')) return;
+  clipboard.writeText(String(text || '').slice(0, 512));
 });
 
 async function ensureCentralConnection() {
@@ -391,7 +419,7 @@ function isAppUrl(url) {
 }
 
 function isConnectionPage(url) {
-  return url.startsWith('file://') && url.includes('/connection.html');
+  return isBundledPage(url, 'connection.html');
 }
 
 function externalUrl(url) {
@@ -413,6 +441,7 @@ function createWindow() {
     backgroundColor: '#0b1220',
     autoHideMenuBar: false,
     webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
@@ -495,7 +524,7 @@ function installMenu() {
       submenu: [
         {
           label: '关于',
-          click: () => dialog.showMessageBox(mainWindow, {
+          click: () => showMessageBox({
             type: 'info',
             title: `关于${APP_NAME}`,
             message: APP_NAME,
@@ -529,18 +558,27 @@ async function bootstrap() {
   scheduleUpdateCheck();
 }
 
-app.whenReady().then(bootstrap).catch(async error => {
-  writeLog(error.stack || error.message);
-  dialog.showErrorBox(APP_NAME, `${error.message}\n\n日志: ${path.join(logDir(), 'client.log')}`);
-  app.quit();
-});
+if (gotLock) {
+  app.whenReady().then(bootstrap).catch(async error => {
+    writeLog(error.stack || error.message);
+    dialog.showErrorBox(APP_NAME, `${error.message}\n\n日志: ${path.join(logDir(), 'client.log')}`);
+    app.quit();
+  });
 
-app.on('second-instance', () => {
-  if (!mainWindow) return;
-  if (mainWindow.isMinimized()) mainWindow.restore();
-  mainWindow.focus();
-});
+  app.on('second-instance', () => {
+    if (!mainWindow) return;
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.focus();
+  });
 
-app.on('window-all-closed', () => {
-  app.quit();
-});
+  app.on('will-quit', () => {
+    if (logStream) {
+      logStream.end();
+      logStream = null;
+    }
+  });
+
+  app.on('window-all-closed', () => {
+    app.quit();
+  });
+}

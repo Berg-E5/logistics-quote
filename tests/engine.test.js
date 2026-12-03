@@ -95,3 +95,85 @@ test('整表数据会补齐结构并拒绝重叠档位', () => {
     ],
   }), /重量段重叠/);
 });
+
+test('dim_ge 按降序逐边比对且同名附加费不重复叠加', () => {
+  const group = {
+    sheet: '三态测试', country: '美国', zone: '-', line: '-',
+    mode: 'band', div: 6000, countryDiv: 6000,
+    sur: [
+      { name: '超尺附加费', fee: 105, stack: false, cond: [{ dim_ge: [55, 45, 35] }] },
+      { name: '超尺寸附加费', fee: 440, stack: true, cond: [{ side_gt: 50 }] },
+      { name: '超尺寸附加费', fee: 440, stack: true, cond: [{ girth2_gt: 150 }] },
+    ],
+  };
+  const tiers = [{ mode: 'band', lo: 0, hi: 30, price: 10, fee: 0 }];
+  // 任意边顺序 35×55×45 均应命中 dim_ge:[55,45,35]，且两条同名「超尺寸附加费」只收一次
+  const hit = engine.quote(group, tiers, { kg: 2, L: 35, W: 55, H: 45, attr: '普货' }, null, true);
+  assert.equal(hit.surFee, 545);
+  // 60×40×20 最短边小于 35，不应命中 dim_ge:[55,45,35]
+  const miss = engine.quote(group, tiers, { kg: 2, L: 60, W: 40, H: 20, attr: '普货' }, null, true);
+  assert.equal(miss.surFee, 440);
+});
+
+test('dedupeBands 微缝隙不造成死区且相邻档位不重复收费', () => {
+  const group = {
+    sheet: '缝隙测试', country: '美国', zone: '-', line: '-',
+    mode: 'band', div: 10000, countryDiv: 10000,
+  };
+  const tiers = [
+    { mode: 'band', lo: 0, hi: 0.499, price: 100, fee: 10 },
+    { mode: 'band', lo: 0.5, hi: 2, price: 80, fee: 12 },
+    { mode: 'band', lo: 5, hi: 10, price: 60, fee: 15 },
+  ];
+  // 37×15×9 ÷ 10000 = 0.4995 kg 落在 [0, 0.499] 与 [0.5, 2] 之间，应命中第一档而非不可发
+  const inGap = engine.quote(group, tiers, { kg: 0.1, L: 37, W: 15, H: 9, attr: '普货' }, null, true);
+  assert.equal(inGap.blocked, false);
+  assert.equal(inGap.matched, true);
+  assert.equal(inGap.fee, 10);
+  // 真正的大空档 (3kg 在 [0.5,2] 与 [5,10] 之间) 仍应判不可发
+  const realGap = engine.quote(group, tiers, { kg: 3, L: 10, W: 10, H: 10, attr: '普货' }, null, true);
+  assert.equal(realGap.blocked, true);
+  // 触碰档位只取单档不叠加
+  const touching = [
+    { mode: 'band', lo: 0, hi: 2, price: 50, fee: 5 },
+    { mode: 'band', lo: 2, hi: 5, price: 40, fee: 6 },
+  ];
+  const atEdge = engine.quote(group, touching, { kg: 2, L: 10, W: 10, H: 10, attr: '普货' }, null, true);
+  assert.equal(atEdge.freight, 100);
+  assert.equal(atEdge.fee, 5);
+});
+
+test('无旧 rule 时 countryMinKg 生效、feeByBand 超档取最高档、负汇率归零', () => {
+  const group = {
+    sheet: '日本专线', country: '日本', zone: '-', line: '-',
+    mode: 'band', div: 9000, countryDiv: 9000, countryMinKg: 0.5,
+  };
+  const tiers = [{ mode: 'band', lo: 0, hi: 30, price: 20, fee: 5 }];
+  const tooLight = engine.quote(group, tiers, { kg: 0.2, L: 10, W: 10, H: 10, attr: '普货', fx: -7 }, null, true);
+  assert.equal(tooLight.blocked, true);
+  assert.equal(tooLight.fx, 0);
+  const ok = engine.quote(group, tiers, { kg: 0.5, L: 10, W: 10, H: 10, attr: '普货', fx: -7 }, null, true);
+  assert.equal(ok.blocked, false);
+  assert.equal(ok.fx, 0);
+  assert.equal(ok.locals.custom, 0);
+
+  const bands = [
+    { label: '0-2', fee: 10 },
+    { label: '2-5', fee: 20 },
+    { label: '5-10', fee: 35 },
+  ];
+  assert.equal(engine.feeByBand(bands, 12), 35);
+});
+
+test('normalizeData 过滤非数字 countryDiv 防止存储型 XSS', () => {
+  const data = db.normalizeData({
+    groups: [{
+      sheet: '测试', country: '美国', mode: 'band', div: 6000,
+      countryDiv: '<img src=x onerror=alert(1)>',
+    }],
+    tiers: [{
+      sheet: '测试', country: '美国', mode: 'band', lo: 0, hi: 10, price: 10, fee: 0,
+    }],
+  });
+  assert.equal(data.groups[0].countryDiv, undefined);
+});

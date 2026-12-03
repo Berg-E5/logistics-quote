@@ -88,11 +88,11 @@
 <script src="/admin-common.js"></script>
 <script>
 const A = window.QuoteAdmin;
-const { createApp, ref, computed, onMounted } = Vue;
+const { createApp, ref, computed, onMounted, onUnmounted } = Vue;
 
-const KIND_CN  = { update: '改价', add: '新增', import: '整表导入', lock: '锁定', unlock: '解锁', del: '删除' };
+const KIND_CN  = { update: '改价', add: '新增', import: '整表导入', lock: '锁定', unlock: '解锁', div: '体积数', del: '删除' };
 // 类型标记用几何符号, 不用 emoji —— emoji 在不同系统上渲染差异太大, 也不够克制
-const KIND_ICON = { update: '◆', add: '＋', import: '▲', lock: '●', unlock: '○', del: '－' };
+const KIND_ICON = { update: '◆', add: '＋', import: '▲', lock: '●', unlock: '○', div: '◈', del: '－' };
 // 价格显示跟原来一致: 两位小数, 不带千分位
 const money = v => (v === null || v === undefined || v === '') ? '–' : Number(v).toFixed(2);
 
@@ -155,6 +155,11 @@ createApp({
       if (kindNow === 'add') what = '新增这个档位';
       else if (kindNow === 'lock') what = '锁定这个价 (整表推送时保留)';
       else if (kindNow === 'unlock') what = '解锁 (恢复跟随整表推送)';
+      else if (kindNow === 'div') {
+        const bd = b.div != null ? `${b.div}${b.src ? ' (' + b.src + ')' : ''}` : '—';
+        const ad = a.div != null ? `${a.div}${a.src ? ' (' + a.src + ')' : ''}` : '—';
+        what = `体积除数 ${bd} → ${ad}`;
+      }
       else if (kindNow === 'del' || kindNow === 'remove') what = '删除这个档位';
       else if (kindNow === 'update') {
         const ps = [];
@@ -267,7 +272,7 @@ createApp({
     // 筛选变化 -> 回第 1 页重查 (搜索防抖 220ms)
     let timer = null;
     const kindName = computed(() => {
-      const m = { update: '改价', add: '新增', import: '整表导入', lock: '锁定', unlock: '解锁', del: '删除', remove: '删除' };
+      const m = { update: '改价', add: '新增', import: '整表导入', lock: '锁定', unlock: '解锁', div: '体积数', del: '删除', remove: '删除' };
       return m[kind.value] || kind.value;
     });
     /** 当前筛选下各类改动的条数 (只统计当前页, 够用) */
@@ -314,13 +319,34 @@ createApp({
     function setSize(n) { size.value = n; page.value = 1; load(); }
     function onRefresh() { refreshVersion(); load(); }
 
+    function onKey(e) {
+      const tag = (e.target && e.target.tagName || '').toLowerCase();
+      const typing = tag === 'input' || tag === 'textarea' || tag === 'select'
+        || (e.target && e.target.isContentEditable);
+      if (e.key === 'Escape') {
+        if (openIdx.value >= 0) openIdx.value = -1;
+        else if (showPwd.value && !mustChange.value) showPwd.value = false;
+        return;
+      }
+      if (typing || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.key === '/') {
+        e.preventDefault();
+        const box = document.querySelector('.bar input[type=search]');
+        if (box) { box.focus(); box.select(); }
+      }
+    }
+
     onMounted(async () => {
+      document.addEventListener('keydown', onKey);
       try { await afterLogin(); }
       catch (e) { logged.value = false; }
     });
+    onUnmounted(() => {
+      document.removeEventListener('keydown', onKey);
+    });
 
     return {
-      logged, checking, me, mustChange, version, rows, total, kind, q, page, size, pages, showPwd, loading, loadErr,
+      logged, checking, me, mustChange, version, rows, total, kind, q, rang, page, size, pages, showPwd, loading, loadErr,
       countText, kindName, kindCount, openIdx, spark, chColor, afterLogin, logout, onFilter, setPage, setSize, onRefresh,
     };
   },
@@ -397,6 +423,7 @@ createApp({
               <option value="update">改价</option>
               <option value="add">新增</option>
               <option value="import">整表导入</option>
+              <option value="div">体积数</option>
               <option value="lock">锁定</option>
               <option value="unlock">解锁</option>
             </select>
@@ -415,7 +442,7 @@ createApp({
               <span class="chip" v-if="rang" @click="rang = ''; onFilter()">
                 <b>时间</b> {{ rang === 'today' ? '今天' : '近 7 天' }} <span class="x">✕</span>
               </span>
-              <span class="chip ghost" @click="q = ''; kind = ''; onFilter()">清空筛选</span>
+              <span class="chip ghost" @click="q = ''; kind = ''; rang = ''; onFilter()">清空筛选</span>
             </span>
             <span class="err" style="margin:0" v-if="loadErr">{{ loadErr }}</span>
           </div>
@@ -434,39 +461,36 @@ createApp({
                 </tr>
               </thead>
               <tbody>
-                <tr v-for="(r, i) in rows" :key="i" :class="{big: r.big, open: openIdx === i}">
-                  <td class="at">{{ r.at }}</td>
-                  <td class="muted">{{ r.by }}</td>
-                  <td>
-                    <span class="kind" :class="r.kind"><span class="kico">{{ r.kindIcon }}</span>{{ r.kindCn }}</span>
-                    <span class="bigtag" v-if="r.big">{{ r.bigTag }}</span>
-                  </td>
-                  <td class="lbl"><i class="chcolor" :style="{background: chColor(r.label)}"></i>{{ r.label }}</td>
-                  <td class="num" v-html="r.priceHtml"></td>
-                  <td class="num" v-html="r.feeHtml"></td>
-                  <td class="whatcell">
-                    <!-- 整表导入: 汇总 + 可展开明细 -->
-                    <template v-if="r.summary">
-                      <div class="sumchips">
-                        <span class="sc add" v-if="r.summary.added">新增 {{ r.summary.added }}</span>
-                        <span class="sc chg" v-if="r.summary.changed">变动 {{ r.summary.changed }}</span>
-                        <span class="sc del" v-if="r.summary.removed">删除 {{ r.summary.removed }}</span>
-                        <button class="expander" @click="openIdx = (openIdx === i ? -1 : i)">
-                          {{ openIdx === i ? '收起 ▴' : '查看明细 ▾' }}
-                        </button>
-                      </div>
-                    </template>
-                    <template v-else-if="r.isImport">
-                      <span class="muted">这次导入没有价格变动</span>
-                    </template>
-                    <span v-else-if="r.what" class="whattext">{{ r.what }}</span>
-                    <span v-else class="muted">–</span>
-                  </td>
-                </tr>
-                <!-- 明细行
-                     Vue 3 里 v-if 的优先级高于 v-for, 同一元素上写 v-if 拿不到 r / i,
-                     所以要用 <template v-for> 包一层 (2026-11-10 踩过)。 -->
-                <template v-for="(r, i) in rows" :key="'d' + i">
+                <template v-for="(r, i) in rows" :key="i">
+                  <tr :class="{big: r.big, open: openIdx === i}">
+                    <td class="at">{{ r.at }}</td>
+                    <td class="muted">{{ r.by }}</td>
+                    <td>
+                      <span class="kind" :class="r.kind"><span class="kico">{{ r.kindIcon }}</span>{{ r.kindCn }}</span>
+                      <span class="bigtag" v-if="r.big">{{ r.bigTag }}</span>
+                    </td>
+                    <td class="lbl"><i class="chcolor" :style="{background: chColor(r.label)}"></i>{{ r.label }}</td>
+                    <td class="num" v-html="r.priceHtml"></td>
+                    <td class="num" v-html="r.feeHtml"></td>
+                    <td class="whatcell">
+                      <!-- 整表导入: 汇总 + 可展开明细 -->
+                      <template v-if="r.summary">
+                        <div class="sumchips">
+                          <span class="sc add" v-if="r.summary.added">新增 {{ r.summary.added }}</span>
+                          <span class="sc chg" v-if="r.summary.changed">变动 {{ r.summary.changed }}</span>
+                          <span class="sc del" v-if="r.summary.removed">删除 {{ r.summary.removed }}</span>
+                          <button class="expander" @click="openIdx = (openIdx === i ? -1 : i)">
+                            {{ openIdx === i ? '收起 ▴' : '查看明细 ▾' }}
+                          </button>
+                        </div>
+                      </template>
+                      <template v-else-if="r.isImport">
+                        <span class="muted">这次导入没有价格变动</span>
+                      </template>
+                      <span v-else-if="r.what" class="whattext">{{ r.what }}</span>
+                      <span v-else class="muted">–</span>
+                    </td>
+                  </tr>
                   <tr v-if="openIdx === i && r.detail && r.detail.length" class="detailrow">
                     <td colspan="7">
                       <div class="detailbox">
@@ -486,10 +510,10 @@ createApp({
                   <td colspan="7">
                     <div class="blank">
                       <div class="bh">{{ loading ? '正在读取改动记录…' : '没有匹配的改动记录' }}</div>
-                      <p v-if="!loading && (kind || q.trim())">当前筛选条件下没有结果</p>
-                      <p v-if="!loading && !(kind || q.trim())">还没有任何改动记录</p>
-                      <p v-if="!loading && (kind || q.trim())" style="margin-top:10px">
-                        <button class="primary" @click="q = ''; kind = ''; onFilter()">清空筛选</button>
+                      <p v-if="!loading && (kind || q.trim() || rang)">当前筛选条件下没有结果</p>
+                      <p v-if="!loading && !(kind || q.trim() || rang)">还没有任何改动记录</p>
+                      <p v-if="!loading && (kind || q.trim() || rang)" style="margin-top:10px">
+                        <button class="primary" @click="q = ''; kind = ''; rang = ''; onFilter()">清空筛选</button>
                       </p>
                     </div>
                   </td>

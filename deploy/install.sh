@@ -187,35 +187,38 @@ if [ -d "$DIR/data" ]; then
   echo "    数据目录已存在, 保留不动: $DIR/data"
 else
   mkdir -p "$DIR/data"
-  # 端口: 优先沿用上次装过的那个 —— install.sh 是幂等的, 重跑不该每次都换端口。
-  #
-  # 端口被占时怎么判断"占的是不是我们自己": 不能靠进程名 —— systemd 单元跑的是
-  # node, 进程名 (comm) 里根本没有 quote-server。改读 systemd 单元里记的端口来比对。
-  # 不停服务, 所以重装期间站点不会断。
-  OWN_PORT=""
-  if systemctl cat "$SVC" 2>/dev/null | grep -qE '^Environment=PORT='; then
-    OWN_PORT="$(systemctl cat "$SVC" 2>/dev/null | sed -n 's/^Environment=PORT=\([0-9][0-9]*\).*/\1/p' | head -1)"
-  fi
-  if [ -f "$DIR/data/port" ]; then
-    PREV="$(cat "$DIR/data/port" 2>/dev/null || true)"
-    if echo "$PREV" | grep -Eq '^[0-9]+$' && [ "$PREV" -ge 8792 ] && [ "$PREV" -le 8899 ]; then
-      PORT="$PREV"
-    fi
-  fi
-  if command -v ss >/dev/null 2>&1; then
-    while ss -Hltn "sport = :$PORT" 2>/dev/null | grep -q .; do
-      # 占用者就是我们自己的服务 -> 沿用这个端口, 不换
-      if [ -n "$OWN_PORT" ] && [ "$PORT" = "$OWN_PORT" ]; then break; fi
-      PORT=$((PORT + 1))
-      [ "$PORT" -le 8899 ] || { echo "找不到可用端口 (8792-8899)" >&2; exit 1; }
-    done
-  fi
-  echo "$PORT" > "$DIR/data/port"
 fi
+# 端口: 无论首次安装还是幂等重跑，都优先沿用上次装过的端口 (data/port 或 systemd 单元)，
+# 避免重装时把原本装在 8793+ 的站点强行重置回 8792。
+OWN_PORT=""
+if systemctl cat "$SVC" 2>/dev/null | grep -qE '^Environment=PORT='; then
+  OWN_PORT="$(systemctl cat "$SVC" 2>/dev/null | sed -n 's/^Environment=PORT=\([0-9][0-9]*\).*/\1/p' | head -1)"
+fi
+if [ -f "$DIR/data/port" ]; then
+  PREV="$(cat "$DIR/data/port" 2>/dev/null || true)"
+  if echo "$PREV" | grep -Eq '^[0-9]+$' && [ "$PREV" -ge 8792 ] && [ "$PREV" -le 8899 ]; then
+    PORT="$PREV"
+  fi
+elif [ -n "$OWN_PORT" ] && echo "$OWN_PORT" | grep -Eq '^[0-9]+$' \
+    && [ "$OWN_PORT" -ge 8792 ] && [ "$OWN_PORT" -le 8899 ]; then
+  PORT="$OWN_PORT"
+fi
+if command -v ss >/dev/null 2>&1; then
+  while ss -Hltn "sport = :$PORT" 2>/dev/null | grep -q .; do
+    # 占用者就是我们自己的服务 -> 沿用这个端口, 不换
+    if [ -n "$OWN_PORT" ] && [ "$PORT" = "$OWN_PORT" ]; then break; fi
+    PORT=$((PORT + 1))
+    [ "$PORT" -le 8899 ] || { echo "找不到可用端口 (8792-8899)" >&2; exit 1; }
+  done
+fi
+echo "$PORT" > "$DIR/data/port"
 
 copy_dir() {
   local src="$1" dst="$2"
   [ -d "$src" ] || return 0
+  if [ -e "$dst" ] && [ "$src" -ef "$dst" ]; then
+    return 0
+  fi
   mkdir -p "$dst"
   # --exclude 掉 pycache 和备份
   if command -v rsync >/dev/null 2>&1; then
@@ -274,8 +277,9 @@ if ! id -u "$SVC_USER" >/dev/null 2>&1; then
   useradd --system --home-dir "$DIR" --shell /usr/sbin/nologin "$SVC_USER"
 fi
 chown -R "$SVC_USER:$SVC_USER" "$DIR/data"
-touch "$DIR/data_v2.js" "$DIR/public/data_v2.js"
-chown "$SVC_USER:$SVC_USER" "$DIR/data_v2.js" "$DIR/public/data_v2.js"
+touch "$DIR/data_v2.js"
+chown "$SVC_USER:$SVC_USER" "$DIR/data_v2.js"
+rm -f "$DIR/public/data_v2.js"
 
 # Python 依赖放独立 venv 并锁定哈希，不复用系统里版本不确定的 openpyxl。
 PYTHON_BIN="$(command -v python3)"
@@ -298,7 +302,7 @@ echo "    Python venv + openpyxl 3.1.5 已就绪"
 
 # 先在服务启动前建账号，随机密码会直接打印在安装输出里，而不是只进 journal。
 cd "$DIR"
-if ! runuser -u "$SVC_USER" -- node server/user.js list 2>/dev/null | grep -q 'admin'; then
+if ! runuser -u "$SVC_USER" -- node server/user.js list 2>/dev/null | awk 'NR>1{print $1}' | grep -Fxq 'admin'; then
   echo
   echo "==> 建 admin 账号"
   runuser -u "$SVC_USER" -- node server/user.js add admin
@@ -341,7 +345,7 @@ LockPersonality=true
 RestrictRealtime=true
 CapabilityBoundingSet=
 SystemCallArchitectures=native
-ReadWritePaths=$DIR/data $DIR/data_v2.js $DIR/public/data_v2.js
+ReadWritePaths=$DIR/data $DIR/data_v2.js
 StandardOutput=journal
 StandardError=journal
 
@@ -386,12 +390,21 @@ server {
     server_tokens off;
     client_max_body_size 64m;
 
+    set \$quote_csp "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'";
+    if (\$uri ~ ^/admin(/|\$)) {
+        set \$quote_csp "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'";
+    }
+    set \$quote_hsts "";
+    if (\$scheme = https) {
+        set \$quote_hsts "max-age=31536000; includeSubDomains";
+    }
+
     add_header X-Content-Type-Options nosniff always;
     add_header X-Frame-Options SAMEORIGIN always;
     add_header Referrer-Policy strict-origin-when-cross-origin always;
     add_header Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=(), usb=()" always;
-    add_header Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'" always;
-    add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+    add_header Content-Security-Policy \$quote_csp always;
+    add_header Strict-Transport-Security \$quote_hsts always;
     proxy_hide_header X-Content-Type-Options;
     proxy_hide_header X-Frame-Options;
     proxy_hide_header Referrer-Policy;
@@ -438,10 +451,10 @@ fi
 
 # ---------------------------------------------------------------- 5. 账号
 echo
-echo "==> [5/7] 建 admin 账号"
+echo "==> [5/7] 校验 admin 账号"
 cd "$DIR"
-if node server/user.js list 2>/dev/null | grep -q 'admin'; then
-  echo "    admin 已存在, 跳过 (要改密码: runuser -u $SVC_USER -- node server/user.js passwd admin)"
+if runuser -u "$SVC_USER" -- node server/user.js list 2>/dev/null | awk 'NR>1{print $1}' | grep -Fxq 'admin'; then
+  echo "    admin 已就绪 (要改密码: runuser -u $SVC_USER -- node server/user.js passwd admin)"
 else
   runuser -u "$SVC_USER" -- node server/user.js add admin || true
 fi

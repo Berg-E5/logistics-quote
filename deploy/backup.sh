@@ -46,15 +46,23 @@ chmod 600 "$KEY_FILE"
 
 TMP_PLAIN="$(mktemp "$DEST/.quote-backup-plain.XXXXXX")"
 TMP_ENC="$(mktemp "$DEST/.quote-backup-encrypted.XXXXXX")"
-cleanup() { rm -f -- "$TMP_PLAIN" "$TMP_ENC"; }
+TMP_STAGE="$(mktemp -d "$DEST/.quote-backup-stage.XXXXXX")"
+cleanup() { rm -rf -- "$TMP_PLAIN" "$TMP_ENC" "$TMP_STAGE"; }
 trap cleanup EXIT
 
 BACKUP_DIRS=(server public data)
 [ -d "$SITE/scripts" ] && BACKUP_DIRS+=(scripts)
 [ -d "$SITE/脚本" ] && BACKUP_DIRS+=("脚本")
 
+# 先暂存副本再打包，避免服务正在写入 changelog/tmp 时 tar 因文件变化返回码 1 触发 set -e 失败。
+for d in "${BACKUP_DIRS[@]}"; do
+  cp -a "$SITE/$d" "$TMP_STAGE/$d"
+done
+find "$TMP_STAGE/data" -name '*.tmp' -delete 2>/dev/null || true
+
 tar czf "$TMP_PLAIN" \
   --exclude='*.xlsx' \
+  --exclude='public/data_v2.js' \
   --exclude='scripts/data.json' \
   --exclude='scripts/rates_raw.json' \
   --exclude='scripts/divider_rates.json' \
@@ -63,7 +71,7 @@ tar czf "$TMP_PLAIN" \
   --exclude='scripts/data_v2.json' \
   --exclude='__pycache__' \
   --exclude='*.pyc' \
-  -C "$SITE" "${BACKUP_DIRS[@]}"
+  -C "$TMP_STAGE" "${BACKUP_DIRS[@]}"
 
 # 加密前后都验证归档可读，避免把损坏备份当成可恢复备份。
 tar -tzf "$TMP_PLAIN" >/dev/null
@@ -109,11 +117,13 @@ if [ -n "$OFFSITE_GIT_DIR" ]; then
   )
   git -C "$OFFSITE_GIT_DIR" config user.name "Logistics Quote Backup"
   git -C "$OFFSITE_GIT_DIR" config user.email "quote-backup@localhost"
-  git -C "$OFFSITE_GIT_DIR" add backups
-  if ! git -C "$OFFSITE_GIT_DIR" diff --cached --quiet; then
-    git -C "$OFFSITE_GIT_DIR" commit -m "backup $STAMP"
-    GIT_SSH_COMMAND="ssh -i $GIT_SSH_KEY -o BatchMode=yes -o StrictHostKeyChecking=accept-new" \
-      git -C "$OFFSITE_GIT_DIR" push origin HEAD:main
-  fi
+  # 异地加密仓库仅保留当前最近 OFFSITE_KEEP 份的单一快照提交，防止 .git 历史永久堆积历史加密包导致仓库无限膨胀。
+  git -C "$OFFSITE_GIT_DIR" checkout --orphan quote-backup-snapshot >/dev/null 2>&1 || true
+  git -C "$OFFSITE_GIT_DIR" add -A backups
+  git -C "$OFFSITE_GIT_DIR" commit -m "backup $STAMP" >/dev/null
+  git -C "$OFFSITE_GIT_DIR" branch -M quote-backup-snapshot main
+  GIT_SSH_COMMAND="ssh -i $GIT_SSH_KEY -o BatchMode=yes -o StrictHostKeyChecking=accept-new" \
+    git -C "$OFFSITE_GIT_DIR" push --force origin main
+  git -C "$OFFSITE_GIT_DIR" gc --prune=now >/dev/null 2>&1 || true
   echo "异地加密备份已推送: $OFFSITE_GIT_DIR"
 fi

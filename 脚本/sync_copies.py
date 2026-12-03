@@ -38,9 +38,9 @@ ROOT = os.path.dirname(HERE)
 #   当时我改的是 public/index.html, 结果被根目录那份覆盖回去, 改动全丢。
 #   现在改成「显式指定权威源」, 不猜。
 GROUPS = [
-    ["public/engine.js", "engine.js"],
-    ["public/index.html", "index.html"],
-    ["public/data_v2.js", "data_v2.js", os.path.join("脚本", "data_v2.js")],
+    ["engine.js", "public/engine.js", os.path.join("脚本", "engine.js")],
+    ["index.html", "public/index.html"],
+    ["data_v2.js", os.path.join("脚本", "data_v2.js")],
 ]
 
 

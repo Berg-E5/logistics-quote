@@ -56,6 +56,9 @@ test('价格存储覆盖导入、改价、锁定、人工除数和改动日志',
   assert.equal(db.loadView('tenant-a').data.groups[0].countryDiv, 7000);
   const divReset = db.setDiv('tenant-a', key, null, 'operator');
   assert.equal(divReset.div, 6000);
+  const divChanges = db.readChanges('tenant-a', 10, 0, { kind: 'div' });
+  assert.equal(divChanges[0].before.div, 7000);
+  assert.equal(divChanges[0].after.div, 6000);
 
   const added = db.addRate('tenant-a', {
     sheet: '测试渠道', country: '加拿大', zone: '-', line: '-',
@@ -64,6 +67,10 @@ test('价格存储覆盖导入、改价、锁定、人工除数和改动日志',
   assert.ok(added.rev >= 5);
   const afterAdd = db.load('tenant-a');
   assert.equal(afterAdd.data.tiers.length, 2);
+  assert.equal(afterAdd.data.countries.some(c => c.name === '加拿大'), true);
+  assert.throws(() => db.addRate('tenant-a', {
+    sheet: '测试渠道', country: '德国', mode: 'band', lo: -1, hi: 10, price: 50,
+  }, 'operator'), /重量段/);
 
   const changes = db.readChanges('tenant-a', 50, 0, { kind: 'update' });
   assert.equal(changes.length, 2);
@@ -123,6 +130,22 @@ test('账号生命周期持久化登录元数据和安全审计', t => {
   const audit = users.readAudit(10);
   assert.equal(audit[0].action, 'account.test');
   assert.equal(audit.some(x => x.action === 'login'), true);
+
+  // 轮转到 .1 后 readAudit 仍能读到历史审计记录
+  const auditFile = path.join(dataDir, 'security-audit.jsonl');
+  fs.renameSync(auditFile, auditFile + '.1');
+  users.appendAudit({ actor: 'owner', action: 'account.after-rotate', target: 'member' });
+  const afterRotate = users.readAudit(20);
+  assert.equal(afterRotate[0].action, 'account.after-rotate');
+  assert.equal(afterRotate.some(x => x.action === 'account.test'), true);
+
+  // 所属管理员停用时，名下普通用户的账号与会话一并失效
+  const memberSess = users.makeSession('member');
+  assert.equal(users.readSession(memberSess), 'member');
+  users.setDisabled('owner', true);
+  assert.equal(users.isAccountDisabled(users.findUser('member')), true);
+  assert.equal(users.readSession(memberSess), null);
+  users.setDisabled('owner', false);
 
   assert.throws(() => users.createUser('bad name', 'ReviewUser123', 'user'), /用户名/);
   assert.throws(() => users.adminResetPassword('member', 'short'), /至少 8 位/);

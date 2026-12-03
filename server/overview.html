@@ -98,9 +98,13 @@ createApp({
   },
   setup() {
     const { logged, checking, me, mustChange, afterLogin, reset: resetAuth } =
-      A.useAuth(async () => { await loadAll(); });
+      A.useAuth(async () => {
+        if (me.value.role !== 'admin') { location.replace('/'); return; }
+        await loadAll();
+      });
     const version = ref('读取中…');
     const data = ref(null);
+    const dataUpdatedAt = ref(null);
     const users = ref([]);
     const changes = ref([]);
     const showPwd = ref(false);
@@ -120,8 +124,8 @@ createApp({
       const h = new Date().getHours();
       return h < 12 ? '上午好' : h < 18 ? '下午好' : '晚上好';
     });
-    const updatedAt = computed(() => data.value?.updatedAt
-      ? new Date(data.value.updatedAt).toLocaleString('zh-CN') : '尚未导入');
+    const updatedAt = computed(() => dataUpdatedAt.value
+      ? new Date(dataUpdatedAt.value).toLocaleString('zh-CN') : '尚未导入');
     const dataHealth = computed(() => [
       { label: '价格表已导入', ok: tiers.value > 0, value: tiers.value > 0 ? `${tiers.value} 条` : '未导入' },
       { label: '渠道数据可用', ok: channels.value > 0, value: `${channels.value} 个渠道` },
@@ -148,9 +152,14 @@ createApp({
       if (results[0].status === 'fulfilled') {
         const v = results[0].value;
         version.value = `价格表 v${v.rev}${v.updatedAt ? ' · ' + new Date(v.updatedAt).toLocaleString('zh-CN') : ''}`;
+        if (v.updatedAt) dataUpdatedAt.value = v.updatedAt;
       }
-      if (results[1].status === 'fulfilled') data.value = results[1].value.data;
-      else data.value = null;
+      if (results[1].status === 'fulfilled') {
+        data.value = results[1].value.data;
+        if (results[1].value.updatedAt) dataUpdatedAt.value = results[1].value.updatedAt;
+      } else {
+        data.value = null;
+      }
       if (results[2].status === 'fulfilled') users.value = results[2].value.users || [];
       else loadErr.value = results[2].reason?.message || '账号状态读取失败';
       if (results[3].status === 'fulfilled') changes.value = results[3].value.changes || [];

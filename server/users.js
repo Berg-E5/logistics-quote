@@ -23,27 +23,56 @@ const AUDIT_MAX_BYTES = Math.max(
   Number.parseInt(process.env.QUOTE_AUDIT_MAX_BYTES || String(4 * 1024 * 1024), 10)
     || 4 * 1024 * 1024
 );
+const DUMMY_SALT = '00112233445566778899aabbccddeeff';
+const DUMMY_HASH = '0'.repeat(128);
+
+let secretCache = null;   // { mtimeMs, size, value }
+let usersCache = null;    // { mtimeMs, size, list }
+
+function uniqueTmp(file) {
+  return `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+}
+
+function cloneUserRecord(u) {
+  if (!u || typeof u !== 'object') return u;
+  const copy = Object.assign({}, u);
+  if (Array.isArray(u.loginHistory)) {
+    copy.loginHistory = u.loginHistory.map(item => Object.assign({}, item));
+  }
+  return copy;
+}
 
 function ensureDir() {
   if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
   try { fs.chmodSync(DATA_DIR, 0o700); } catch (e) { /* Windows 忽略 */ }
 }
 
-/** 读取签名密钥, 没有就生成 */
+/** 读取签名密钥, 没有就生成 (按 mtime/size 缓存, 避免每次请求同步读盘) */
 function getSecret() {
   ensureDir();
   if (fs.existsSync(SECRET)) {
+    const st = fs.statSync(SECRET);
+    if (secretCache && secretCache.mtimeMs === st.mtimeMs && secretCache.size === st.size) {
+      return secretCache.value;
+    }
     const secret = fs.readFileSync(SECRET, 'utf8').trim();
     if (!/^[a-f0-9]{64}$/i.test(secret)) {
+      secretCache = null;
       const e = new Error('会话签名密钥损坏，请从备份恢复 secret.key');
       e.code = 'SESSION_SECRET_CORRUPT';
       throw e;
     }
+    secretCache = { mtimeMs: st.mtimeMs, size: st.size, value: secret };
     return secret;
   }
   const s = crypto.randomBytes(32).toString('hex');
-  fs.writeFileSync(SECRET, s, { encoding: 'utf8', mode: 0o600 });
+  const tmp = uniqueTmp(SECRET);
+  fs.writeFileSync(tmp, s, { encoding: 'utf8', mode: 0o600 });
+  try { fs.chmodSync(tmp, 0o600); } catch (e) { /* Windows 忽略 */ }
+  fs.renameSync(tmp, SECRET);
   try { fs.chmodSync(SECRET, 0o600); } catch (e) { /* Windows 忽略 */ }
+  const st = fs.statSync(SECRET);
+  secretCache = { mtimeMs: st.mtimeMs, size: st.size, value: s };
   return s;
 }
 
@@ -74,6 +103,17 @@ function verifyPasswordAsync(password, user) {
   });
 }
 
+/** 用户不存在时做一次同等成本的虚拟 scrypt，避免通过耗时枚举用户名。 */
+function verifyDummyPasswordAsync(password) {
+  const pw = typeof password === 'string' && password.length <= 256 ? password : '';
+  return new Promise(resolve => {
+    crypto.scrypt(pw, DUMMY_SALT, 64, { N: 16384, r: 8, p: 1 }, (err, derived) => {
+      if (!err && derived) hashesEqual(derived.toString('hex'), DUMMY_HASH);
+      resolve(false);
+    });
+  });
+}
+
 function hashesEqual(hash, expected) {
   const a = Buffer.from(hash, 'hex');
   const b = Buffer.from(expected, 'hex');
@@ -83,11 +123,19 @@ function hashesEqual(hash, expected) {
 
 function loadUsers() {
   ensureDir();
-  if (!fs.existsSync(USERS)) return [];
+  if (!fs.existsSync(USERS)) {
+    usersCache = null;
+    return [];
+  }
+  const st = fs.statSync(USERS);
+  if (usersCache && usersCache.mtimeMs === st.mtimeMs && usersCache.size === st.size) {
+    return usersCache.list.map(cloneUserRecord);
+  }
   let parsed;
   try {
     parsed = JSON.parse(fs.readFileSync(USERS, 'utf8'));
   } catch (e) {
+    usersCache = null;
     console.error('[users] users.json 解析失败:', e.message);
     const err = new Error('账号库损坏，服务已停止写入。请从备份恢复 users.json');
     err.code = 'USERS_STORE_CORRUPT';
@@ -95,6 +143,7 @@ function loadUsers() {
     throw err;
   }
   if (!Array.isArray(parsed)) {
+    usersCache = null;
     console.error('[users] users.json 结构错误: 顶层必须是数组');
     const err = new Error('账号库结构错误，服务已停止写入。请从备份恢复 users.json');
     err.code = 'USERS_STORE_CORRUPT';
@@ -106,19 +155,23 @@ function loadUsers() {
         || typeof u.username !== 'string' || !u.username.trim()
         || (u.role !== 'admin' && u.role !== 'user')
         || typeof u.salt !== 'string' || typeof u.hash !== 'string') {
+      usersCache = null;
       const err = new Error('账号库包含无效账号记录，服务已停止写入');
       err.code = 'USERS_STORE_CORRUPT';
       throw err;
     }
     const key = u.username.toLowerCase();
     if (seen.has(key)) {
+      usersCache = null;
       const err = new Error('账号库包含重复用户名，服务已停止写入');
       err.code = 'USERS_STORE_CORRUPT';
       throw err;
     }
     seen.add(key);
   }
-  return normalizeUsers(parsed);
+  const normalized = normalizeUsers(parsed);
+  usersCache = { mtimeMs: st.mtimeMs, size: st.size, list: normalized.map(cloneUserRecord) };
+  return normalized;
 }
 
 /**
@@ -151,11 +204,13 @@ function normalizeUsers(users) {
 function saveUsers(users) {
   ensureDir();
   normalizeUsers(users);
-  const tmp = USERS + '.tmp';
+  const tmp = uniqueTmp(USERS);
   fs.writeFileSync(tmp, JSON.stringify(users, null, 2), { encoding: 'utf8', mode: 0o600 });
   try { fs.chmodSync(tmp, 0o600); } catch (e) { /* Windows 忽略 */ }
   fs.renameSync(tmp, USERS);
   try { fs.chmodSync(USERS, 0o600); } catch (e) { /* Windows 忽略 */ }
+  const st = fs.statSync(USERS);
+  usersCache = { mtimeMs: st.mtimeMs, size: st.size, list: users.map(cloneUserRecord) };
 }
 
 function findUser(username) {
@@ -222,10 +277,11 @@ function createUser(username, password, role, options) {
 }
 
 /**
- * 公开注册 —— 新用户是普通角色, 数据为空, 需要自己上传价格表。
- * 公开注册默认关闭, 且注册的普通用户归属总管理员。
+ * 公开注册 —— 默认关闭。
+ * 开启后必须由运维通过 QUOTE_REGISTRATION_OWNER 明确指定新用户归属的管理员工作区，
+ * 绝不默默归属总管理员，防止开放注册意外暴露总管理员商业价格表。
  */
-function registerUser(username, password, confirm) {
+function registerUser(username, password, confirm, ownerAdmin) {
   const name = String(username || '').trim();
   if (!/^[A-Za-z0-9_.\-]{2,32}$/.test(name)) {
     throw new Error('用户名只能用字母数字下划线点横线, 2-32 位');
@@ -236,8 +292,16 @@ function registerUser(username, password, confirm) {
   if (pw.length > 128) throw new Error('密码太长了');
   if (confirm != null && String(confirm) !== pw) throw new Error('两次输入的密码不一样');
   if (findUser(name)) throw new Error('这个用户名已经被注册了');
-  const u = createUser(name, pw, 'user');
-  return { username: u.username, role: u.role, createdAt: u.createdAt };
+  const targetOwner = String(ownerAdmin || '').trim();
+  if (!targetOwner) {
+    throw new Error('未配置公开注册归属管理员 (QUOTE_REGISTRATION_OWNER)');
+  }
+  const ownerRec = findUser(targetOwner);
+  if (!ownerRec || ownerRec.role !== 'admin' || ownerRec.disabled) {
+    throw new Error('公开注册归属管理员不可用');
+  }
+  const u = createUser(name, pw, 'user', { ownerAdmin: ownerRec.username });
+  return { username: u.username, role: u.role, ownerAdmin: u.ownerAdmin, createdAt: u.createdAt };
 }
 
 function setPassword(username, password) {
@@ -323,8 +387,12 @@ function appendAudit(event) {
 function readAudit(limit) {
   ensureDir();
   const max = Math.min(Math.max(Number(limit) || 100, 1), 500);
-  if (!fs.existsSync(AUDIT)) return [];
-  const lines = fs.readFileSync(AUDIT, 'utf8').trim().split('\n').filter(Boolean);
+  const lines = [];
+  for (const file of [AUDIT + '.1', AUDIT]) {
+    if (!fs.existsSync(file)) continue;
+    const raw = fs.readFileSync(file, 'utf8').trim();
+    if (raw) lines.push(...raw.split('\n').filter(Boolean));
+  }
   const out = [];
   for (let i = lines.length - 1; i >= 0 && out.length < max; i--) {
     try {
@@ -404,6 +472,18 @@ function makeSession(username) {
   return payload + '.' + sign(payload);
 }
 
+/** 判断账号是否有效（本人未被停用，且普通用户的所属管理员也未被停用）。 */
+function isAccountDisabled(user, allUsers) {
+  if (!user) return true;
+  if (user.disabled === true) return true;
+  if (user.role === 'user' && user.ownerAdmin) {
+    const list = allUsers || loadUsers();
+    const owner = list.find(x => x.username.toLowerCase() === String(user.ownerAdmin).toLowerCase());
+    if (!owner || owner.disabled === true) return true;
+  }
+  return false;
+}
+
 /** 校验 cookie, 返回用户名或 null */
 function readSession(cookieValue) {
   if (!cookieValue) return null;
@@ -419,9 +499,14 @@ function readSession(cookieValue) {
   try {
     const obj = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
     if (!obj.exp || obj.exp < Date.now()) return null;
-    const user = obj.u ? findUser(obj.u) : null;
-    if (!user || Number(obj.sv) !== Number(user.sessionVersion || 0)) return null;
-    return obj.u;
+    const all = loadUsers();
+    const uKey = String(obj.u || '').trim().toLowerCase();
+    const user = uKey ? all.find(x => x.username.toLowerCase() === uKey) : null;
+    if (!user || isAccountDisabled(user, all)
+        || Number(obj.sv) !== Number(user.sessionVersion || 0)) {
+      return null;
+    }
+    return user.username;
   } catch (e) {
     return null;
   }
@@ -447,20 +532,33 @@ function cookieHeader(value, maxAgeSec, secure) {
 
 // ---------------- 登录限流 ----------------
 
-const attempts = new Map();     // ip -> {count, until}
-const registrations = new Map(); // ip -> {count, until}  注册限流: 1 小时最多 5 个
+const attempts = new Map();        // ip -> {count, until, seenAt}
+const accountAttempts = new Map(); // username(lower) -> {count, until, seenAt}
+const registrations = new Map();   // ip -> {count, until, startedAt}  注册限流: 1 小时最多 5 个
 const RATE_MAP_LIMIT = 10000;
 const REGISTER_WINDOW_MS = 60 * 60 * 1000;
+const LOGIN_IDLE_MS = 10 * 60 * 1000;
 
 function trimRateMap(map) {
   if (map.size <= RATE_MAP_LIMIT) return;
-  for (const [ip, a] of map) {
+  const now = Date.now();
+  // 先清掉已过期条目（包括已解锁和长期不活跃未锁定的记录），尽量不误删正在生效的锁定。
+  for (const [k, a] of map) {
     if (map.size <= RATE_MAP_LIMIT) break;
-    if (a.until && Date.now() > a.until) map.delete(ip);
+    if ((a.until && now > a.until)
+        || (!a.until && a.seenAt && now - a.seenAt > LOGIN_IDLE_MS)
+        || (!a.until && a.startedAt && now - a.startedAt >= REGISTER_WINDOW_MS)) {
+      map.delete(k);
+    }
   }
-  for (const ip of map.keys()) {
+  // 仍超限时优先淘汰未锁定的旧记录，最后再淘汰最早条目。
+  for (const [k, a] of map) {
     if (map.size <= RATE_MAP_LIMIT) break;
-    map.delete(ip);
+    if (!a.until) map.delete(k);
+  }
+  for (const k of map.keys()) {
+    if (map.size <= RATE_MAP_LIMIT) break;
+    map.delete(k);
   }
 }
 
@@ -512,6 +610,37 @@ function noteFail(ip) {
 
 function clearFail(ip) { attempts.delete(ip); }
 
+function checkAccountRate(username) {
+  const key = String(username || '').trim().toLowerCase();
+  if (!key) return true;
+  const a = accountAttempts.get(key);
+  if (!a) return true;
+  if (a.until && Date.now() > a.until) { accountAttempts.delete(key); return true; }
+  if (!a.until && a.seenAt && Date.now() - a.seenAt > LOGIN_IDLE_MS) {
+    accountAttempts.delete(key);
+    return true;
+  }
+  return a.count < 12;
+}
+
+function noteAccountFail(username) {
+  const key = String(username || '').trim().toLowerCase();
+  if (!key) return false;
+  const a = accountAttempts.get(key) || { count: 0, until: 0 };
+  const wasLocked = !!a.until;
+  a.count++;
+  a.seenAt = Date.now();
+  if (a.count >= 12) a.until = Date.now() + 5 * 60 * 1000;
+  accountAttempts.set(key, a);
+  trimRateMap(accountAttempts);
+  return !wasLocked && !!a.until;
+}
+
+function clearAccountFail(username) {
+  const key = String(username || '').trim().toLowerCase();
+  if (key) accountAttempts.delete(key);
+}
+
 /* ---------------- 被锁的 IP (只有管理员能看/解封) ---------------- */
 
 /**
@@ -545,21 +674,23 @@ function unlockRate(ip) {
 
 /** 全部解封 */
 function clearAllRates() {
-  const n = attempts.size + registrations.size;
+  const n = attempts.size + registrations.size + accountAttempts.size;
   attempts.clear();
   registrations.clear();
+  accountAttempts.clear();
   return { cleared: n };
 }
 
 module.exports = {
   createUser, registerUser, setPassword, adminResetPassword, setDisabled, recordLogin,
-  revokeSessions, deleteUser, listUsers, findUser,
+  revokeSessions, deleteUser, listUsers, findUser, isAccountDisabled,
   findSystemAdmin, findAdmins, migrateUsers, normalizeUsers,
-  verifyPassword, verifyPasswordAsync,
+  verifyPassword, verifyPasswordAsync, verifyDummyPasswordAsync,
   hashPassword, loadUsers, saveUsers,
   appendAudit, readAudit,
   makeSession, readSession, cookieHeader,
   checkRate, noteFail, clearFail,
+  checkAccountRate, noteAccountFail, clearAccountFail,
   checkRegRate, noteRegistration,
   listRateLocks, unlockRate, clearAllRates,
   getSecret, USERS, DATA_DIR,

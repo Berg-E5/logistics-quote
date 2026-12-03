@@ -32,18 +32,19 @@
 <body><div id="root"></div><script src="/vue.global.prod.js"></script><script src="/admin-common.js"></script><script>
 const A=window.QuoteAdmin;const{createApp,ref,computed,onMounted,onUnmounted}=Vue;
 createApp({components:{AppSidebar:A.AppSidebar,AppHeader:A.AppHeader,LoginGate:A.LoginGate,PasswordModal:A.PasswordModal},setup(){
-  const{logged,checking,me,mustChange,afterLogin,reset:resetAuth}=A.useAuth(async()=>loadVersion());
+  const{logged,checking,me,mustChange,afterLogin,reset:resetAuth}=A.useAuth(async()=>{if(me.value.role!=='admin'){location.replace('/');return}await loadVersion();await recoverStatus()});
   const version=ref(''),file=ref(null),drag=ref(false),busy=ref(false),state=ref('idle'),progress=ref(0),step=ref(0),stepTotal=ref(0),result=ref(null),job=ref(null),err=ref(''),showPwd=ref(false);
   let timer=null;
   const report=computed(()=>result.value?.report||null);
   const sheets=computed(()=>Object.entries(report.value?.bySheet||{}).sort((a,b)=>(b[1].changed+b[1].added+b[1].removed)-(a[1].changed+a[1].added+a[1].removed)));
   const jobLog=computed(()=>((job.value&&job.value.log)||[]).join('\n'));
   async function loadVersion(){try{const v=await A.api('/api/version');version.value='价格表 v'+v.rev}catch(e){}}
+  async function recoverStatus(){try{const j=await A.api('/api/import-status');job.value=j;if(j.state==='running'){busy.value=true;state.value='running';progress.value=j.progress||0;step.value=j.step||0;stepTotal.value=j.stepTotal||0;timer=setTimeout(poll,700)}else if(j.state==='preview'&&j.result){state.value='preview';result.value=j.result;progress.value=100}}catch(e){}}
   function pick(e){const f=e.target.files&&e.target.files[0];if(f){file.value=f;err.value='';state.value='ready'}}
   function drop(e){drag.value=false;const f=e.dataTransfer.files&&e.dataTransfer.files[0];if(f){file.value=f;err.value='';state.value='ready'}}
   function readBase64(f){return new Promise((resolve,reject)=>{const r=new FileReader();r.onload=()=>resolve(String(r.result).split(',')[1]);r.onerror=reject;r.readAsDataURL(f)})}
   async function start(){if(!file.value)return;err.value='';busy.value=true;state.value='uploading';result.value=null;try{const b64=await readBase64(file.value);await A.api('/api/import-file',{method:'POST',body:{filename:file.value.name,data:b64,preview:true}});state.value='running';poll()}catch(e){err.value=e.message;state.value='failed';busy.value=false}}
-  async function poll(){clearTimeout(timer);try{const j=await A.api('/api/import-status');job.value=j;progress.value=j.progress||0;step.value=j.step||0;stepTotal.value=j.stepTotal||0;if(j.state==='preview'){state.value='preview';result.value=j.result;busy.value=false;await loadVersion();return}if(j.state==='failed'){err.value=j.error||'导入失败';state.value='failed';busy.value=false;return}if(j.state==='done'){state.value='done';result.value=j.result;busy.value=false;await loadVersion();return}timer=setTimeout(poll,700)}catch(e){err.value=e.message;state.value='failed';busy.value=false}}
+  async function poll(){clearTimeout(timer);try{const j=await A.api('/api/import-status');job.value=j;progress.value=j.progress||0;step.value=j.step||0;stepTotal.value=j.stepTotal||0;if(j.state==='preview'){state.value='preview';result.value=j.result;busy.value=false;await loadVersion();return}if(j.state==='failed'||j.state==='expired'){err.value=j.error||(j.state==='expired'?'导入预览已过期，请重新上传':'导入失败');state.value=j.state;busy.value=false;return}if(j.state==='done'){state.value='done';result.value=j.result;busy.value=false;await loadVersion();return}if(j.state==='idle'){state.value='idle';busy.value=false;return}timer=setTimeout(poll,700)}catch(e){err.value=e.message;state.value='failed';busy.value=false}}
   async function commit(){busy.value=true;err.value='';try{result.value=await A.api('/api/import-commit',{method:'POST'});state.value='done';version.value='价格表 v'+result.value.rev;file.value=null}catch(e){err.value=e.message}finally{busy.value=false}}
   async function cancel(){try{await A.api('/api/import-cancel',{method:'POST'})}catch(e){}result.value=null;job.value=null;file.value=null;state.value='idle';progress.value=0}
   async function logout(){try{await A.api('/api/logout',{method:'POST'})}catch(e){}resetAuth();location.href='/'}
@@ -78,7 +79,7 @@ createApp({components:{AppSidebar:A.AppSidebar,AppHeader:A.AppHeader,LoginGate:A
   </section>
   <section class="imp-panel" v-if="report&&report.changed&&report.changed.length">
     <div class="imp-ph"><h3>价格变化明细</h3><span>显示前 {{ report.changed.length }} 条</span></div>
-    <div class="change-list"><div class="change-row" v-for="(c,i) in report.changed" :key="i"><span>{{ c.label }}</span><span class="old">¥{{ c.oldPrice }}</span><span class="new">¥{{ c.newPrice }}</span></div></div>
+    <div class="change-list"><div class="change-row" v-for="(c,i) in report.changed" :key="i"><span>{{ c.label }}</span><span class="old">运费 ¥{{ c.oldPrice }}<template v-if="c.oldFee!==c.newFee"> · 挂号 ¥{{ c.oldFee }}</template><template v-if="c.oldNextkg!=null&&c.oldNextkg!==c.newNextkg"> · 续重 ¥{{ c.oldNextkg }}</template></span><span class="new">运费 ¥{{ c.newPrice }}<template v-if="c.oldFee!==c.newFee"> · 挂号 ¥{{ c.newFee }}</template><template v-if="c.oldNextkg!=null&&c.oldNextkg!==c.newNextkg"> · 续重 ¥{{ c.newNextkg }}</template></span></div></div>
   </section>
   <section class="imp-panel" v-if="state==='done'"><div class="imp-ph"><h3>导入已发布</h3><span>价格表 v{{ result.rev }}</span><div class="imp-actions"><a class="tb" href="/admin">查看价格表 →</a></div></div><div class="ov-body" style="padding:16px">修改已生效，前台刷新后可看到新报价。</div></section>
   <section class="imp-panel" v-if="job&&job.log&&job.log.length&&state==='running'"><div class="imp-ph"><h3>处理日志</h3></div><div class="log">{{ jobLog }}</div></section>

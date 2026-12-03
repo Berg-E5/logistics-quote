@@ -46,10 +46,10 @@ COPY public/engine.js ./engine.js
 COPY docker/entrypoint.sh /usr/local/bin/entrypoint.sh
 RUN chmod +x /usr/local/bin/entrypoint.sh
 
-# 数据目录 (运行时由 volume 覆盖, 这里只是给个默认位置)
+# 数据目录 (运行时由 volume 覆盖, 这里只是给个默认位置; 绝不向 public/ 写入价格快照)
 RUN mkdir -p /app/data \
- && touch /app/data_v2.js /app/public/data_v2.js \
- && chown -R quote:quote /app/data /app/data_v2.js /app/public/data_v2.js
+ && touch /app/data_v2.js \
+ && chown -R quote:quote /app/data /app/data_v2.js
 
 # 容器里必须监听 0.0.0.0, 127.0.0.1 的话端口映射出去连不上
 ENV NODE_ENV=production \
