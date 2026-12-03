@@ -69,8 +69,9 @@ if ! command -v tar >/dev/null 2>&1; then
 fi
 
 echo "    下载程序包..."
+rm -rf "$WORK"
 mkdir -p "$WORK"
-if ! curl -fsSL --retry 3 "$REPO_URL/archive/refs/heads/main.tar.gz" | tar xz -C "$WORK" 2>/dev/null; then
+if ! curl -fsSL --retry 3 "$REPO_URL/archive/refs/heads/main.tar.gz" | tar xz -C "$WORK"; then
   echo "!! 下载失败。检查这台机器能不能访问 github.com"
   echo "   (或者手动 clone: git clone $REPO_URL && cd logistics-quote && sudo bash deploy/install.sh <域名>)"
   exit 1

@@ -9,8 +9,9 @@ mkdir -p /app/data
 
 if [ "$(id -u)" = "0" ]; then
   chown -R quote:quote /app/data
-  touch /app/data_v2.js /app/public/data_v2.js
-  chown quote:quote /app/data_v2.js /app/public/data_v2.js
+  touch /app/data_v2.js
+  chown quote:quote /app/data_v2.js
+  rm -f /app/public/data_v2.js
 fi
 
 # 首次启动 (data/users.json 不存在) 时建 admin 账号。

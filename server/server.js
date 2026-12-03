@@ -81,7 +81,7 @@ function getJob(scope) {
   if (!importJobs.has(scope)) {
     importJobs.set(scope, {
       state: 'idle', log: [], startedAt: null, result: null, error: null,
-      preview: false, pendingData: null, pendingSnapshot: null, pendingAt: null,
+      preview: false, pendingData: null, pendingAt: null, baseRev: null,
     });
   }
   return importJobs.get(scope);
@@ -94,8 +94,8 @@ function expirePreviewIfNeeded(job, force) {
   job.state = 'expired';
   job.preview = false;
   job.pendingData = null;
-  job.pendingSnapshot = null;
   job.pendingAt = null;
+  job.baseRev = null;
   job.result = null;
   job.error = `导入预览已过期（保留 ${Math.round(IMPORT_PREVIEW_TTL_MS / 60000)} 分钟），请重新上传`;
   job.log = [job.error];
@@ -188,6 +188,7 @@ function findScript(name) {
 const FX_SCRIPT = findScript('fetch_fx.py');
 const FX_INTERVAL_MS = 60 * 1000;            // 每 60 秒抓一次中行牌价 (牌价几分钟就变一次)
 const FX_MIN_AGE_MS = 5 * 60 * 1000;         // 超过 5 分钟就算过期 (启动时立刻刷新)
+const FX_TIMEOUT_MS = 45 * 1000;             // 防止抓取进程网络挂死导致锁永不释放
 let fxRefreshInProgress = false;
 
 function readFx() {
@@ -204,7 +205,7 @@ function fxAgeMs() {
   return isNaN(t) ? Infinity : Date.now() - t;
 }
 
-/** 抓一次汇率 (后台跑, 不阻塞请求) */
+/** 抓一次汇率 (后台跑, 不阻塞请求, 带超时保护) */
 function refreshFx(reason) {
   if (fxRefreshInProgress) {
     console.log('[fx] 上一次刷新尚未结束，跳过本次任务');
@@ -213,22 +214,34 @@ function refreshFx(reason) {
   fxRefreshInProgress = true;
   const py = (process.env.QUOTE_PYTHON || (process.platform === 'win32' ? 'python' : 'python3'));
   console.log(`[fx] 开始刷新汇率 (${reason})`);
-  const child = spawn(py, [FX_SCRIPT], { cwd: path.dirname(FX_SCRIPT), windowsHide: true });
+  const child = spawn(py, [FX_SCRIPT], {
+    cwd: path.dirname(FX_SCRIPT),
+    env: Object.assign({}, process.env, { QUOTE_DATA_DIR: db.DATA_DIR }),
+    windowsHide: true,
+  });
   let out = '';
-  child.stdout.on('data', d => { out += d; });
-  child.stderr.on('data', d => { out += d; });
+  let timedOut = false;
+  const killTimer = setTimeout(() => {
+    timedOut = true;
+    console.error(`[fx] 刷新超过 ${Math.round(FX_TIMEOUT_MS / 1000)} 秒，终止子进程`);
+    killImportTree(child);
+  }, FX_TIMEOUT_MS);
+  child.stdout.on('data', d => { out += d; if (out.length > 4096) out = out.slice(-2048); });
+  child.stderr.on('data', d => { out += d; if (out.length > 4096) out = out.slice(-2048); });
   child.on('error', e => {
+    clearTimeout(killTimer);
     console.error('[fx] 刷新失败 (启动进程出错):', e.message);
     fxRefreshInProgress = false;
   });
   child.on('close', code => {
+    clearTimeout(killTimer);
     fxRefreshInProgress = false;
-    if (code === 0) {
+    if (code === 0 && !timedOut) {
       const j = readFx();
       console.log(`[fx] 汇率已更新: 取数日 ${j && j.date} · ${j && j.source}`
         + (j && j.publishedAt ? ` · 牌价发布 ${j.publishedAt}` : '')
         + (j && j.rates ? ` · USD ${j.rates['美国']}` : ''));
-    } else {
+    } else if (!timedOut) {
       console.error('[fx] 刷新失败, 保留旧汇率:', out.slice(-300));
     }
   });
@@ -273,18 +286,25 @@ function cleanupStaleImportWorkspaces() {
   return removed;
 }
 
-function writeOfflineSnapshot(buf) {
-  if (process.env.QUOTE_DESKTOP === '1' || !buf) return false;
-  for (const dst of [path.join(ROOT, 'data_v2.js'), path.join(PUBLIC, 'data_v2.js')]) {
-    try { fs.writeFileSync(dst, buf); } catch (e) { /* ignore */ }
+/**
+ * 同步根目录的离线快照 (仅供本地双击 index.html 使用)。
+ * 严禁把任何商业价格写入 public/ 静态目录，避免静态路由穿透或绕过导致商业数据泄露；
+ * 且必须从 db.loadView(scope) 生成，确保锁定价与人工体积除数一致生效。
+ */
+function writeOfflineSnapshotForScope(scope) {
+  if (process.env.QUOTE_DESKTOP === '1') return false;
+  try {
+    const systemAdmin = users.findSystemAdmin();
+    const globalScope = systemAdmin ? systemAdmin.username : db.DEFAULT_SCOPE;
+    if (scope !== globalScope) return false;
+    const cur = db.loadView(scope);
+    if (!cur.data) return false;
+    const dst = path.join(ROOT, 'data_v2.js');
+    fs.writeFileSync(dst, 'window.DATA = ' + JSON.stringify(cur.data) + ';\n', 'utf8');
+    return true;
+  } catch (e) {
+    return false;
   }
-  return true;
-}
-
-function syncOfflineSnapshot(scriptsDir) {
-  const snap = path.join(scriptsDir, 'data_v2.js');
-  if (!fs.existsSync(snap)) return false;
-  return writeOfflineSnapshot(fs.readFileSync(snap));
 }
 
 function killImportTree(child) {
@@ -297,8 +317,15 @@ function killImportTree(child) {
   catch (e) { try { child.kill('SIGKILL'); } catch (e2) { /* already exited */ } }
 }
 
+function trimJobLog(job, maxLen) {
+  if (job.log.length > maxLen) {
+    job.log.splice(0, job.log.length - maxLen);
+  }
+}
+
 function startImport(scope, filename, fileBuffer, options) {
   const importJob = getJob(scope);
+  const actor = (options && options.actor) || scope;
   if (importJob.state === 'running') {
     const e = new Error('已经有一个导入任务在跑了, 等它结束');
     e.status = 409;
@@ -350,8 +377,8 @@ function startImport(scope, filename, fileBuffer, options) {
   importJob.error = null;
   importJob.preview = !!(options && options.previewOnly);
   importJob.pendingData = null;
-  importJob.pendingSnapshot = null;
   importJob.pendingAt = null;
+  importJob.baseRev = null;
   importJob.startedAt = new Date().toISOString();
   importJob.file = filename;
   // ---- 进度条 ----
@@ -374,38 +401,77 @@ function startImport(scope, filename, fileBuffer, options) {
   const t0 = Date.now();
   let timedOut = false;
   let spawnFailed = false;
+  let stdoutBuf = '';
+  let stderrBuf = '';
+
+  const handleStdoutLine = (rawLine) => {
+    const l = rawLine.replace(/\r$/, '');
+    if (!l) return;
+    // 进度标记: [pipeline] STEP 3/7 抽取尺寸限制与附加费 w=10
+    const m = l.match(/^\[pipeline\]\s+(STEP|DONE)\s+(\d+)\/(\d+)\s*(.*?)(?:\s+w=(\d+))?\s*$/);
+    if (m) {
+      const kind = m[1], idx = Number(m[2]), tot = Number(m[3]);
+      const nm = (m[4] || '').trim();
+      const w = Number(m[5]) || 0;
+      importJob.stepTotal = tot;
+      importJob.stepWeights[idx - 1] = w;
+      const cum = n => {
+        let sum = 0;
+        for (let k = 0; k < n; k++) sum += (importJob.stepWeights[k] || 0);
+        return sum;
+      };
+      if (kind === 'STEP') {
+        importJob.step = idx;
+        importJob.stepName = nm;
+        importJob.stepStartedAt = Date.now();
+        importJob.stepMs = 0;
+        importJob.progress = Math.min(99, cum(idx - 1));
+      } else {
+        importJob.stepDone = idx;
+        importJob.step = idx;
+        importJob.stepMs = Date.now() - importJob.stepStartedAt;
+        importJob.doneMs = (importJob.doneMs || 0) + importJob.stepMs;
+        importJob.progress = Math.min(99, cum(idx));
+      }
+      return;
+    }
+    importJob.log.push(l.replace(/^\[pipeline\]\s*/, ''));
+    trimJobLog(importJob, 60);
+  };
+
+  const handleStderrLine = (rawLine) => {
+    const l = rawLine.replace(/\r$/, '');
+    if (!l) return;
+    importJob.log.push('! ' + l);
+    trimJobLog(importJob, 60);
+  };
+
   const killTimer = setTimeout(() => {
     timedOut = true;
     importJob.error = `导入超过 ${Math.round(IMPORT_TIMEOUT_MS / 1000)} 秒，已终止`;
     importJob.log.push('! ' + importJob.error);
+    trimJobLog(importJob, 60);
     killImportTree(child);
   }, IMPORT_TIMEOUT_MS);
   const timer = setInterval(() => {
     importJob.elapsed = Math.round((Date.now() - t0) / 1000);
     importJob.log.push(`处理中 ${importJob.elapsed} 秒…`);
-    if (importJob.log.length > 40) importJob.log.shift();
+    trimJobLog(importJob, 40);
     // 时间平滑: 真实进度只在步骤边界跳变, 这里按「这一步预计多久」把进度条
     // 慢慢往前推, 封顶在本步结束时的位置 —— 免得进度条卡住不动像死了。
     if (importJob.stepTotal > 0 && importJob.step > 0) {
       const inStep = Date.now() - importJob.stepStartedAt;
       importJob.stepMs = inStep;
-      // 已完成步骤的权重和
       let doneW = 0;
       for (let k = 0; k < importJob.step - 1; k++) doneW += (importJob.stepWeights[k] || 0);
       const curW = importJob.stepWeights[importJob.step - 1] || 0;
-      // 「每单位权重多少毫秒」= 已完成步骤实测总耗时 / 已完成权重和
-      // 第一个步骤没有历史, 用 1000ms/权重 兜底 (权重总和 100 -> 整次约 100 秒)
       const unitMs = doneW > 0 ? (importJob.doneMs || 0) / doneW : 1000;
       const expect = Math.max(1500, curW * unitMs);
-      // 走完 90% 之后停下, 留 10% 等真实事件, 免得冲到头又掉回去
       const frac = Math.min(0.9, (inStep / expect) * 0.9);
       importJob.progress = Math.min(99, doneW + frac * curW);
     }
   }, 1000);
 
-  // spawn 失败 (python 路径不对 / 磁盘满 / 权限) 时, 如果不挂 error handler,
-  // node 会抛「Unhandled 'error' event」**整个服务退出** —— 线上一次导入失败
-  // 就能把整站搞挂。必须兜住。
   child.on('error', e => {
     clearInterval(timer);
     clearTimeout(killTimer);
@@ -413,54 +479,27 @@ function startImport(scope, filename, fileBuffer, options) {
     importJob.state = 'failed';
     importJob.error = `无法启动抽取进程: ${e.message}`;
     importJob.log.push('! 启动失败: ' + e.message);
+    trimJobLog(importJob, 60);
     console.error('[import] 启动抽取进程失败:', e.message);
     cleanup();
   });
   child.stdout.on('data', d => {
-    String(d).split('\n').filter(Boolean).forEach(l => {
-      // 进度标记: [pipeline] STEP 3/7 抽取尺寸限制与附加费 w=10
-      const m = l.match(/^\[pipeline\]\s+(STEP|DONE)\s+(\d+)\/(\d+)\s*(.*?)(?:\s+w=(\d+))?\s*$/);
-      if (m) {
-        const kind = m[1], idx = Number(m[2]), tot = Number(m[3]);
-        const nm = (m[4] || '').trim();
-        const w = Number(m[5]) || 0;
-        importJob.stepTotal = tot;
-        // 记下每一步的权重 (按顺序), 用来算累计百分比
-        importJob.stepWeights[idx - 1] = w;
-        const cum = n => {
-          let sum = 0;
-          for (let k = 0; k < n; k++) sum += (importJob.stepWeights[k] || 0);
-          return sum;
-        };
-        if (kind === 'STEP') {
-          importJob.step = idx;
-          importJob.stepName = nm;
-          importJob.stepStartedAt = Date.now();
-          importJob.stepMs = 0;
-          // 本步开始位置 = 前面所有步骤的权重和
-          importJob.progress = Math.min(99, cum(idx - 1));
-        } else {
-          importJob.stepDone = idx;
-          importJob.step = idx;
-          importJob.stepMs = Date.now() - importJob.stepStartedAt;
-          importJob.doneMs = (importJob.doneMs || 0) + importJob.stepMs;
-          importJob.progress = Math.min(99, cum(idx));
-        }
-        return;
-      }
-      importJob.log.push(l.replace(/^\[pipeline\]\s*/, ''));
-    });
-    if (importJob.log.length > 60) importJob.log.shift();
+    stdoutBuf += String(d);
+    const lines = stdoutBuf.split('\n');
+    stdoutBuf = lines.pop();
+    lines.forEach(handleStdoutLine);
   });
   child.stderr.on('data', d => {
-    String(d).split('\n').filter(Boolean).forEach(l => {
-      importJob.log.push('! ' + l);
-    });
-    if (importJob.log.length > 60) importJob.log.shift();
+    stderrBuf += String(d);
+    const lines = stderrBuf.split('\n');
+    stderrBuf = lines.pop();
+    lines.forEach(handleStderrLine);
   });
   child.on('close', code => {
     clearInterval(timer);
     clearTimeout(killTimer);
+    if (stdoutBuf) { handleStdoutLine(stdoutBuf); stdoutBuf = ''; }
+    if (stderrBuf) { handleStderrLine(stderrBuf); stderrBuf = ''; }
     if (code !== 0) {
       importJob.state = 'failed';
       importJob.error = timedOut || spawnFailed
@@ -471,13 +510,15 @@ function startImport(scope, filename, fileBuffer, options) {
     }
     try {
       const raw = fs.readFileSync(outJson, 'utf8');
-      const data = db.normalizeData(JSON.parse(raw));
-      const report = diffData(db.load(scope).data, data);
+      const data = db.ensureIds(db.normalizeData(JSON.parse(raw)));
+      const curBefore = db.load(scope);
+      // 差异对比套用当前锁定表，避免把「已锁定不会被覆盖」的档位误报成已变价
+      const effectiveNew = db.previewLocks(scope, data);
+      const report = diffData(curBefore.data, effectiveNew);
       if (importJob.preview) {
-        const snap = path.join(jobScripts, 'data_v2.js');
         importJob.pendingData = data;
-        importJob.pendingSnapshot = fs.existsSync(snap) ? fs.readFileSync(snap) : null;
         importJob.pendingAt = Date.now();
+        importJob.baseRev = curBefore.rev || 0;
         importJob.state = 'preview';
         importJob.progress = 100;
         importJob.stepDone = importJob.stepTotal || importJob.stepDone;
@@ -489,9 +530,10 @@ function startImport(scope, filename, fileBuffer, options) {
           countries: data.countries.length,
         };
         importJob.log.push(`预览完成 · ${data.tiers.length} 条费率，确认后才会发布`);
+        trimJobLog(importJob, 60);
         return;
       }
-      const r = db.saveAll(scope, data, '网页整表导入', scope);
+      const r = db.saveAll(scope, data, '网页整表导入', actor);
       importJob.state = 'done';
       importJob.progress = 100;
       importJob.stepDone = importJob.stepTotal || importJob.stepDone;
@@ -502,17 +544,10 @@ function startImport(scope, filename, fileBuffer, options) {
         report,
       };
       importJob.log.push(`完成 · 数据版本 v${r.rev} · 锁定保留 ${r.lockedPreserved || 0} 档`);
-      // ---- 同步离线版数据文件 ----
-      // 管道产出的是 脚本/data_v2.js, 但双击 index.html 用的离线快照在站点根目录,
-      // 没同步的话离线打开是空壳 (线上没事, 线上走后端 /api/data)。
-      // 离线快照是全站共享的, 只允许站主数据写入; 普通用户的数据不能落到公共文件。
-      try {
-        const systemAdmin = users.findSystemAdmin();
-        const globalScope = systemAdmin ? systemAdmin.username : db.DEFAULT_SCOPE;
-        if (scope === globalScope && syncOfflineSnapshot(jobScripts)) {
-          importJob.log.push('离线快照已同步到站点根目录');
-        }
-      } catch (e) { /* ignore */ }
+      if (writeOfflineSnapshotForScope(scope)) {
+        importJob.log.push('离线快照已同步到站点根目录');
+      }
+      trimJobLog(importJob, 60);
     } catch (e) {
       importJob.state = 'failed';
       importJob.error = '应用数据失败: ' + e.message;
@@ -535,9 +570,15 @@ function diffData(oldData, newData) {
   for (const [k, t] of newM) {
     if (!oldM.has(k)) { added.push(t); continue; }
     const o = oldM.get(k);
-    if (Number(o.price) !== Number(t.price) || Number(o.fee) !== Number(t.fee)) {
-      changed.push({ tier: t, oldPrice: o.price, newPrice: t.price,
-                     oldFee: o.fee, newFee: t.fee });
+    const nextChanged = t.mode === 'firstnext'
+      && Number(o.nextkg || 0) !== Number(t.nextkg || 0);
+    if (Number(o.price) !== Number(t.price) || Number(o.fee) !== Number(t.fee) || nextChanged) {
+      changed.push({
+        tier: t, oldPrice: o.price, newPrice: t.price,
+        oldFee: o.fee, newFee: t.fee,
+        oldNextkg: t.mode === 'firstnext' ? (o.nextkg || 0) : null,
+        newNextkg: t.mode === 'firstnext' ? (t.nextkg || 0) : null,
+      });
     }
   }
   for (const [k, t] of oldM) if (!newM.has(k)) removed.push(t);
@@ -568,7 +609,8 @@ function diffData(oldData, newData) {
     bySheet,
     changed: changed.slice(0, 300).map(c => ({
       label: fmt(c.tier), oldPrice: c.oldPrice, newPrice: c.newPrice,
-      oldFee: c.oldFee, newFee: c.newFee })),
+      oldFee: c.oldFee, newFee: c.newFee,
+      oldNextkg: c.oldNextkg, newNextkg: c.newNextkg })),
     added: added.slice(0, 300).map(t => ({ label: fmt(t), price: t.price, fee: t.fee })),
     removed: removed.slice(0, 300).map(t => ({ label: fmt(t), price: t.price, fee: t.fee })),
     truncated: changed.length > 300 || added.length > 300 || removed.length > 300,
@@ -647,15 +689,29 @@ function tokenFrom(req) {
   return '';
 }
 
+function isLoopbackAddr(addr) {
+  const a = String(addr || '');
+  return a === '127.0.0.1' || a === '::1' || a === '::ffff:127.0.0.1';
+}
+
+function isTrustedProxy(req) {
+  if (process.env.QUOTE_TRUST_PROXY === '1') return true;
+  if (process.env.QUOTE_TRUST_PROXY === '0') return false;
+  return isLoopbackAddr(req.socket && req.socket.remoteAddress);
+}
+
 function clientIp(req) {
-  // nginx 用 $proxy_add_x_forwarded_for: 客户端自带的头 + 真实 IP 拼在最后,
-  // 所以取【最后一段】才是真实 IP; 取第一段会被客户端伪造。
-  const xf = req.headers['x-forwarded-for'];
-  if (xf) {
-    const parts = String(xf).split(',').map(s => s.trim()).filter(Boolean);
-    if (parts.length) return parts[parts.length - 1];
+  // 只有来自受信任反代 (默认本机 loopback, 或显式 QUOTE_TRUST_PROXY=1) 时才信 X-Forwarded-For,
+  // 避免容器/直连部署下被客户端伪造头绕过登录限流。
+  // nginx 用 $proxy_add_x_forwarded_for: 真实 IP 拼在最后, 取最后一段。
+  if (isTrustedProxy(req)) {
+    const xf = req.headers['x-forwarded-for'];
+    if (xf) {
+      const parts = String(xf).split(',').map(s => s.trim()).filter(Boolean);
+      if (parts.length) return parts[parts.length - 1];
+    }
   }
-  return req.socket.remoteAddress || 'unknown';
+  return (req.socket && req.socket.remoteAddress) || 'unknown';
 }
 
 function cookies(req) {
@@ -677,18 +733,27 @@ function userAgent(req) {
 }
 
 function requestIsHttps(req) {
-  const proto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
-  return proto ? proto === 'https' : (req.socket.encrypted === true);
+  if (isTrustedProxy(req)) {
+    const proto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+    if (proto) return proto === 'https';
+  }
+  return req.socket && req.socket.encrypted === true;
 }
 
-function applySecurityHeaders(req, res) {
+function applySecurityHeaders(req, res, pathname) {
+  const isAdminPage = pathname === '/admin' || String(pathname || '').startsWith('/admin/');
+  // 后台 7 个页面使用 Vue 3 global build 运行时编译字符串 template (Function()),
+  // 仅对 /admin* 页面放行 'unsafe-eval', 前台 / 与 /api/* 保持严格 CSP。
+  const scriptSrc = isAdminPage
+    ? "'self' 'unsafe-inline' 'unsafe-eval'"
+    : "'self' 'unsafe-inline'";
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'SAMEORIGIN');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   res.setHeader('Permissions-Policy',
     'camera=(), microphone=(), geolocation=(), payment=(), usb=()');
   res.setHeader('Content-Security-Policy',
-    "default-src 'self'; script-src 'self' 'unsafe-inline'; "
+    `default-src 'self'; script-src ${scriptSrc}; `
     + "style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
     + "font-src 'self' data:; connect-src 'self'; object-src 'none'; "
     + "base-uri 'self'; form-action 'self'; frame-ancestors 'self'");
@@ -790,13 +855,40 @@ function serveStatic(res, filePath) {
   });
 }
 
-const server = http.createServer(async (req, res) => {
-  applySecurityHeaders(req, res);
-  const parsed = new URL(req.url, 'http://localhost');
-  const pathname = decodeURIComponent(parsed.pathname);
-  const q = Object.fromEntries(parsed.searchParams.entries());
+function minNum(list, fallback) {
+  let m = Infinity;
+  for (let i = 0; i < list.length; i++) {
+    const v = list[i];
+    if (v < m) m = v;
+  }
+  return m === Infinity ? (fallback || 0) : m;
+}
 
+function maxNum(list, fallback) {
+  let m = -Infinity;
+  for (let i = 0; i < list.length; i++) {
+    const v = list[i];
+    if (v > m) m = v;
+  }
+  return m === -Infinity ? (fallback || 0) : m;
+}
+
+const server = http.createServer(async (req, res) => {
+  applySecurityHeaders(req, res, '');
+  let pathname = '';
   try {
+    let parsed;
+    try {
+      parsed = new URL(req.url, 'http://localhost');
+      pathname = decodeURIComponent(parsed.pathname);
+    } catch (urlErr) {
+      const err = new Error('请求路径格式不正确');
+      err.status = 400;
+      throw err;
+    }
+    applySecurityHeaders(req, res, pathname);
+    const q = Object.fromEntries(parsed.searchParams.entries());
+    const normalizedPath = path.posix.normalize(pathname.replace(/\\/g, '/'));
     if (isCrossOriginMutation(req)) {
       return sendErr(res, 403, '拒绝跨站写入请求');
     }
@@ -835,16 +927,16 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (pathname === '/api/version' && req.method === 'GET') {
-      // 未登录只给版本号, 不暴露是谁的数据
+      // 未登录只给版本号, 不暴露是谁的数据; 走轻量元数据缓存, 避免每次同步解析整份 rates.json
       if (!viewer) {
-        const c0 = db.load(publicScope);
+        const c0 = db.loadMeta(publicScope);
         return sendJson(res, 200, {
           rev: c0.rev, updatedAt: c0.updatedAt, apiVersion: API_VERSION,
         });
       }
-      const cur = db.load(scope);
+      const cur = db.loadMeta(scope);
       return sendJson(res, 200, {
-        rev: cur.rev, updatedAt: cur.updatedAt, hasData: !!cur.data,
+        rev: cur.rev, updatedAt: cur.updatedAt, hasData: cur.hasData,
         scope, mine: viewerIsAdmin, apiVersion: API_VERSION,
       });
     }
@@ -867,29 +959,39 @@ const server = http.createServer(async (req, res) => {
       let body;
       try { body = JSON.parse((await readBody(req, 8192)) || '{}'); }
       catch (e) { return sendErr(res, 400, '请求格式不对'); }
-      const u = users.findUser(body.username);
-      const ok = u ? await users.verifyPasswordAsync(body.password || '', u) : false;
+      const rawUser = String(body.username || '').trim();
+      if (!users.checkAccountRate(rawUser)) {
+        return sendErr(res, 429, '该账号登录失败次数过多, 请 5 分钟后再试');
+      }
+      const u = users.findUser(rawUser);
+      // 无论用户名是否存在都执行同等成本 scrypt，消除通过耗时枚举用户名的问题。
+      const ok = u
+        ? await users.verifyPasswordAsync(body.password || '', u)
+        : await users.verifyDummyPasswordAsync(body.password || '');
       if (!ok) {
         const lockedNow = users.noteFail(ip);
+        users.noteAccountFail(rawUser);
         if (lockedNow) {
           users.appendAudit({
-            actor: String(body.username || 'unknown').slice(0, 64),
+            actor: rawUser.slice(0, 64) || 'unknown',
             action: 'login.locked',
-            target: String(body.username || '').slice(0, 128),
+            target: rawUser.slice(0, 128),
             ip, userAgent: userAgent(req),
             details: { reason: 'too_many_failures' },
           });
         }
         return sendErr(res, 401, '用户名或密码不对');
       }
-      if (u.disabled) {
+      if (users.isAccountDisabled(u)) {
         users.appendAudit({
           actor: u.username, action: 'login.denied', target: u.username,
-          ip, userAgent: userAgent(req), details: { reason: 'disabled' },
+          ip, userAgent: userAgent(req),
+          details: { reason: u.disabled ? 'disabled' : 'owner_disabled' },
         });
-        return sendErr(res, 403, '账号已停用，请联系所属管理员');
+        return sendErr(res, 403, u.disabled ? '账号已停用，请联系所属管理员' : '所属工作区已停用，请联系管理员');
       }
       users.clearFail(ip);
+      users.clearAccountFail(u.username);
       users.recordLogin(u.username, { ip, userAgent: userAgent(req) });
       setSessionCookie(req, res, u.username);
       return sendJson(res, 200, {
@@ -927,16 +1029,25 @@ const server = http.createServer(async (req, res) => {
       if (!ident) return sendErr(res, 401, '请先登录');
       if (ident.via === 'token') return sendErr(res, 400, '令牌不能改密码, 请用用户名登录');
       const u = ident.user;
+      if (!users.checkAccountRate(u)) {
+        return sendErr(res, 429, '密码验证失败次数过多, 请 5 分钟后再试');
+      }
       let body;
       try { body = JSON.parse((await readBody(req, 8192)) || '{}'); }
       catch (e) { return sendErr(res, 400, '请求格式不对'); }
       const me = users.findUser(u);
       if (!await users.verifyPasswordAsync(body.oldPassword || '', me)) {
+        users.noteAccountFail(u);
+        users.appendAudit({
+          actor: u, action: 'account.password.change.failed', target: u,
+          ip: clientIp(req), userAgent: userAgent(req),
+        });
         return sendErr(res, 401, '原密码不对');
       }
       try {
         users.setPassword(u, body.newPassword || '');
       } catch (e) { return sendErr(res, 400, e.message); }
+      users.clearAccountFail(u);
       users.appendAudit({
         actor: u, action: 'account.password.change', target: u,
         ip: clientIp(req), userAgent: userAgent(req),
@@ -946,10 +1057,14 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { ok: true });
     }
 
-    // ---------- 注册 (默认关闭；普通账号由管理员创建) ----------
+    // ---------- 注册 (默认关闭；开启时必须显式指定 QUOTE_REGISTRATION_OWNER) ----------
     if (pathname === '/api/register' && req.method === 'POST') {
       if (process.env.QUOTE_REGISTRATION_OPEN !== '1') {
         return sendErr(res, 403, '公开注册已关闭，请联系管理员创建账号');
+      }
+      const regOwner = String(process.env.QUOTE_REGISTRATION_OWNER || '').trim();
+      if (!regOwner) {
+        return sendErr(res, 403, '公开注册未配置归属工作区 (QUOTE_REGISTRATION_OWNER)，已拒绝');
       }
       const ip = clientIp(req);
       if (!users.checkRegRate(ip)) {
@@ -959,16 +1074,16 @@ const server = http.createServer(async (req, res) => {
       try { body = JSON.parse((await readBody(req, 8192)) || '{}'); }
       catch (e) { return sendErr(res, 400, '请求格式不对'); }
       try {
-        const u = users.registerUser(body.username, body.password, body.confirm);
+        const u = users.registerUser(body.username, body.password, body.confirm, regOwner);
         users.noteRegistration(ip);
         users.appendAudit({
           actor: u.username, action: 'account.register', target: u.username,
-          ip, userAgent: userAgent(req),
+          ip, userAgent: userAgent(req), details: { ownerAdmin: u.ownerAdmin },
         });
-        console.log(`[register] 新用户 ${u.username} (${clientIp(req)})`);
+        console.log(`[register] 新用户 ${u.username} -> ${u.ownerAdmin} (${ip})`);
         // 注册完直接给会话, 免得再输一次
         setSessionCookie(req, res, u.username);
-        return sendJson(res, 200, { ok: true, user: u.username });
+        return sendJson(res, 200, { ok: true, user: u.username, ownerAdmin: u.ownerAdmin });
       } catch (e) {
         return sendErr(res, 400, e.message);
       }
@@ -1053,12 +1168,13 @@ const server = http.createServer(async (req, res) => {
         const gpage = sheets.slice(offset, offset + limit);
         const groups = gpage.map(name => {
           const rows = gmap.get(name);
+          const prices = rows.map(r => Number(r.price) || 0).filter(x => x > 0);
           return {
             sheet: name,
             count: rows.length,
             locked: rows.filter(r => r.locked).length,
             countries: [...new Set(rows.map(r => r.country))].length,
-            minPrice: Math.min.apply(null, rows.map(r => Number(r.price) || 0)),
+            minPrice: prices.length ? minNum(prices, 0) : 0,
             rows,
           };
         });
@@ -1077,10 +1193,10 @@ const server = http.createServer(async (req, res) => {
           return {
             sheet: name,
             count: rows.length,
-            locked: rows.filter(r => r.locked).length,
+            locked: rows.filter(r => !!lockMap[r.id]).length,
             countries: [...new Set(rows.map(r => r.country))].length,
-            minPrice: prices.length ? Math.min.apply(null, prices) : 0,
-            maxPrice: prices.length ? Math.max.apply(null, prices) : 0,
+            minPrice: prices.length ? minNum(prices, 0) : 0,
+            maxPrice: prices.length ? maxNum(prices, 0) : 0,
             avgPrice: prices.length
               ? Math.round(prices.reduce((a, b) => a + b, 0) / prices.length * 100) / 100 : 0,
           };
@@ -1110,9 +1226,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (pathname === '/api/divs' && req.method === 'PUT') {
-      let body;
-      try { body = JSON.parse((await readBody(req)) || '{}'); }
-      catch (e) { return sendErr(res, 400, '请求格式不对'); }
+      const body = await readJsonBody(req, 65536);
       try {
         // div=null / '' 表示恢复自动取值
         const r = db.setDiv(scope, body.key, body.div, actor);
@@ -1125,7 +1239,7 @@ const server = http.createServer(async (req, res) => {
     if (pathname.startsWith('/api/rates/') && req.method === 'PUT'
         && !pathname.endsWith('/lock')) {
       const id = pathname.slice('/api/rates/'.length);
-      const body = await readJsonBody(req);
+      const body = await readJsonBody(req, 65536);
       try {
         const r = db.updateRate(scope, id, body, actor);
         return sendJson(res, 200, { ok: true, ...r });
@@ -1153,7 +1267,11 @@ const server = http.createServer(async (req, res) => {
 
     // ---- 整表导入: 上传报价表 ----
     if (pathname === '/api/import-file' && req.method === 'POST') {
-      const body = await readJsonBody(req, 60 * 1024 * 1024);
+      const importBodyLimit = Math.max(
+        60 * 1024 * 1024,
+        Math.ceil(MAX_IMPORT_BYTES * 4 / 3) + 2 * 1024 * 1024
+      );
+      const body = await readJsonBody(req, importBodyLimit);
       if (!body.data) return sendErr(res, 400, '没收到文件内容');
       const name = String(body.filename || 'quote.xlsx').replace(/[^\w.\-一-龥]/g, '_');
       if (!/\.xlsx$/i.test(name)) return sendErr(res, 400, '只支持 .xlsx 文件');
@@ -1167,7 +1285,7 @@ const server = http.createServer(async (req, res) => {
           return sendErr(res, 413, `文件太大，最大 ${Math.round(MAX_IMPORT_BYTES / 1024 / 1024)} MB`);
         }
         inspectXlsxZip(fileBuffer);
-        startImport(scope, name, fileBuffer, { previewOnly: body.preview === true });
+        startImport(scope, name, fileBuffer, { previewOnly: body.preview === true, actor });
         return sendJson(res, 200, { ok: true, started: true, preview: body.preview === true });
       } catch (e) {
         return sendErr(res, e.status || 500, e.message);
@@ -1205,6 +1323,10 @@ const server = http.createServer(async (req, res) => {
       if (job.state !== 'preview' || !job.pendingData) {
         return sendErr(res, 409, '没有等待确认的导入预览');
       }
+      const curMeta = db.loadMeta(scope);
+      if (job.baseRev != null && curMeta.rev !== job.baseRev) {
+        return sendErr(res, 409, `价格表在预览期间已更新至 v${curMeta.rev}，请取消后重新上传预览`);
+      }
       try {
         const data = job.pendingData;
         const r = db.saveAll(scope, data, '导入预览确认', actor);
@@ -1217,13 +1339,12 @@ const server = http.createServer(async (req, res) => {
           report: job.result && job.result.report ? job.result.report : {},
           confirmed: true,
         };
-        const systemAdmin = users.findSystemAdmin();
-        const globalScope = systemAdmin ? systemAdmin.username : db.DEFAULT_SCOPE;
-        if (scope === globalScope) writeOfflineSnapshot(job.pendingSnapshot);
+        writeOfflineSnapshotForScope(scope);
         job.pendingData = null;
-        job.pendingSnapshot = null;
         job.pendingAt = null;
+        job.baseRev = null;
         job.log.push(`已发布 · 数据版本 v${r.rev}`);
+        trimJobLog(job, 60);
         return sendJson(res, 200, { ok: true, ...job.result });
       } catch (e) {
         return sendErr(res, 400, e.message);
@@ -1236,8 +1357,8 @@ const server = http.createServer(async (req, res) => {
       job.state = 'idle';
       job.preview = false;
       job.pendingData = null;
-      job.pendingSnapshot = null;
       job.pendingAt = null;
+      job.baseRev = null;
       job.result = null;
       job.error = null;
       job.log = [];
@@ -1247,7 +1368,7 @@ const server = http.createServer(async (req, res) => {
     // 锁定 / 解锁某个费率档 (整表推送时不覆盖)
     if (pathname.startsWith('/api/rates/') && pathname.endsWith('/lock') && req.method === 'PUT') {
       const id = pathname.slice('/api/rates/'.length, -'/lock'.length);
-      const body = await readJsonBody(req);
+      const body = await readJsonBody(req, 65536);
       try {
         const r = db.setLock(scope, id, body.locked !== false, actor);
         return sendJson(res, 200, { ok: true, ...r });
@@ -1263,7 +1384,7 @@ const server = http.createServer(async (req, res) => {
 
     // 新增一条费率档 (手工加渠道 / 补漏的档位)
     if (pathname === '/api/rates' && req.method === 'POST') {
-      const body = await readJsonBody(req);
+      const body = await readJsonBody(req, 65536);
       try {
         const r = db.addRate(scope, body, actor);
         return sendJson(res, 200, { ok: true, ...r });
@@ -1296,16 +1417,9 @@ const server = http.createServer(async (req, res) => {
         const dataOwner = u.role === 'admin'
           ? u.username
           : (u.ownerAdmin || publicScope);
-        const p = db.ratesPath(dataOwner);
-        let tiers = 0, rev = 0, hasData = false;
-        if (fs.existsSync(p)) {
-          const raw = db.load(dataOwner);
-          tiers = ((raw.data && raw.data.tiers) || []).length;
-          rev = raw.rev || 0;
-          hasData = !!raw.data;
-        }
+        const meta = db.loadMeta(dataOwner);
         return {
-          ...u, tiers, rev, hasData,
+          ...u, tiers: meta.tiers, rev: meta.rev, hasData: meta.hasData,
           shared: u.role !== 'admin',
           dataOwner,
           managedByMe: u.role === 'user' && u.ownerAdmin === viewerRecord.username,
@@ -1358,7 +1472,7 @@ const server = http.createServer(async (req, res) => {
 
     if (/^\/api\/users\/[^/]+$/.test(pathname) && req.method === 'DELETE') {
       if (!isAdmin(req)) return sendErr(res, 403, '只有管理员能删除用户');
-      const name = decodeURIComponent(pathname.slice('/api/users/'.length));
+      const name = pathname.slice('/api/users/'.length);
       if (!name) return sendErr(res, 400, '缺少用户名');
       const me = currentUser(req, q);
       if (name === me) return sendErr(res, 400, '不能删除当前登录的账号');
@@ -1390,7 +1504,7 @@ const server = http.createServer(async (req, res) => {
       /^\/api\/users\/([^/]+)\/(reset-password|status|sessions)$/);
     if (managedUserAction) {
       if (!isAdmin(req)) return sendErr(res, 403, '只有管理员能管理账号');
-      const targetName = decodeURIComponent(managedUserAction[1]);
+      const targetName = managedUserAction[1];
       const action = managedUserAction[2];
       const target = users.findUser(targetName);
       if (!target) return sendErr(res, 400, '用户不存在: ' + targetName);
@@ -1399,7 +1513,7 @@ const server = http.createServer(async (req, res) => {
       }
       try {
         if (action === 'reset-password' && req.method === 'POST') {
-          const body = await readJsonBody(req);
+          const body = await readJsonBody(req, 65536);
           const u = users.adminResetPassword(target.username, body.password);
           users.appendAudit({
             actor: viewerRecord.username, action: 'account.password.reset',
@@ -1413,7 +1527,7 @@ const server = http.createServer(async (req, res) => {
           });
         }
         if (action === 'status' && req.method === 'PATCH') {
-          const body = await readJsonBody(req);
+          const body = await readJsonBody(req, 65536);
           if (typeof body.disabled !== 'boolean') {
             return sendErr(res, 400, '缺少 disabled 状态');
           }
@@ -1464,7 +1578,7 @@ const server = http.createServer(async (req, res) => {
 
     if (pathname.startsWith('/api/rate-locks/') && req.method === 'DELETE') {
       if (!isSystemAdmin(req)) return sendErr(res, 403, '只有总管理员能解封');
-      const ip = decodeURIComponent(pathname.slice('/api/rate-locks/'.length));
+      const ip = pathname.slice('/api/rate-locks/'.length);
       if (!ip) return sendErr(res, 400, '缺少 IP');
       const r = users.unlockRate(ip);
       users.appendAudit({
@@ -1510,12 +1624,11 @@ const server = http.createServer(async (req, res) => {
     }
     // 仪表条 / 渠道分布条的样式, 后台三个页面共用一份
     if (pathname === '/dash.css') { return serveStatic(res, path.join(__dirname, 'dash.css')); }
-    // data_v2.js 里是全量价格。登录了按该用户的数据给, 没登录只给空壳 ——
-    // 用空壳而不是 401, 是因为 <script src> 是同步加载的, 401 会让整页脚本挂掉,
-    // 连登录按钮都用不了。空壳让页面外壳正常跑, 登录后 reload 就有数据了。
-    if (pathname === '/data_v2.js' || pathname === '/data_v2.js/') {
+    // data_v2.js 里是全量价格。按规范化路径拦截 (防止 //data_v2.js 或 /%2fdata_v2.js 绕过):
+    // 登录且无强制改密要求时返回该租户的 loadView 数据，未登录或本租户尚无数据时一律返回空壳，绝不穿透到静态目录！
+    if (normalizedPath === '/data_v2.js' || normalizedPath === '/data_v2.js/') {
+      const stub = 'window.DATA = null;\n';
       if (!viewer || (viewerRecord && viewerRecord.mustChangePassword)) {
-        const stub = 'window.DATA = null;\n';
         res.writeHead(200, {
           'Content-Type': MIME['.js'],
           'Content-Length': Buffer.byteLength(stub),
@@ -1523,25 +1636,24 @@ const server = http.createServer(async (req, res) => {
         });
         return res.end(stub);
       }
-      const cur = db.load(scope);
-      if (cur.data) {
-        const body = 'window.DATA = ' + JSON.stringify(cur.data) + ';\n';
-        res.writeHead(200, {
-          'Content-Type': MIME['.js'],
-          'Content-Length': Buffer.byteLength(body),
-          'Cache-Control': 'no-store',
-        });
-        return res.end(body);
-      }
+      const cur = db.loadView(scope);
+      const body = cur.data ? ('window.DATA = ' + JSON.stringify(cur.data) + ';\n') : stub;
+      res.writeHead(200, {
+        'Content-Type': MIME['.js'],
+        'Content-Length': Buffer.byteLength(body),
+        'Cache-Control': 'no-store',
+      });
+      return res.end(body);
     }
-    let p = pathname === '/' ? '/index.html' : pathname;
+    let p = normalizedPath === '/' ? '/index.html' : normalizedPath;
     const filePath = path.join(PUBLIC, path.normalize(p).replace(/^([/\\])+/, ''));
     const relativeFile = path.relative(PUBLIC, filePath);
     if (relativeFile.startsWith('..') || path.isAbsolute(relativeFile)) {
       res.writeHead(403); res.end('403'); return;
     }
-    // 调试页、隐藏文件不允许通过公开静态路由访问。
-    if (relativeFile.split(path.sep).some(part => part.startsWith('.') || part.startsWith('_'))) {
+    // 纵深防御: 任何指向 data_v2.js、隐藏文件或下划线调试文件的静态访问一律拒绝。
+    if (path.basename(filePath).toLowerCase() === 'data_v2.js'
+        || relativeFile.split(path.sep).some(part => part.startsWith('.') || part.startsWith('_'))) {
       res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
       res.end('404 Not Found');
       return;

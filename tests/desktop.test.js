@@ -53,6 +53,11 @@ test('首次启动和后续设置只允许连接中央服务器', () => {
   assert.match(setupJs, /mode: 'remote'/);
   assert.doesNotMatch(setupJs, /mode: 'local'|localReady|username|password/);
   assert.match(preload, /submit\(payload\)/);
+  assert.doesNotMatch(preload, /clipboard\.writeText|\{[^}]*\bclipboard\b[^}]*\}\s*=\s*require/);
+  assert.match(preload, /window\.location\.protocol === 'file:'/);
+  assert.match(main, /connection:copy/);
+  assert.match(main, /if \(gotLock\)/);
+  assert.match(main, /preload: path\.join\(__dirname, 'preload\.js'\)/);
 });
 
 test('客户端不在本地保存管理员凭据', () => {

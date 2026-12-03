@@ -47,4 +47,10 @@ test('一键安装会配置每日加密备份和安全响应头', () => {
   const nginx = fs.readFileSync(path.join(root, 'deploy', 'nginx-quote.conf'), 'utf8');
   assert.match(nginx, /\/etc\/letsencrypt\/live\//);
   assert.doesNotMatch(nginx, /\/etc\/nginx\/ssl\//);
+  assert.match(nginx, /unsafe-eval/);
+  assert.match(install, /unsafe-eval/);
+  for (const name of ['deploy.sh', 'release.sh', 'fetch-release.sh', 'install-remote.sh']) {
+    const content = fs.readFileSync(path.join(root, 'deploy', name), 'utf8');
+    assert.doesNotMatch(content, /169\.40\.117\.164/, `${name} 不应硬编码生产服务器 IP`);
+  }
 });

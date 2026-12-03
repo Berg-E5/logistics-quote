@@ -126,6 +126,19 @@ function normalizeData(input) {
       cur: currency,
       currency,
     });
+    if (raw.countryDiv != null && raw.countryDiv !== '') {
+      const cdiv = Number(raw.countryDiv);
+      if (isFinite(cdiv) && cdiv > 0) {
+        group.countryDiv = cdiv;
+      } else {
+        delete group.countryDiv;
+      }
+    } else {
+      delete group.countryDiv;
+    }
+    if (group.countryDivSrc != null) {
+      group.countryDivSrc = String(group.countryDivSrc).slice(0, 64);
+    }
     const key = divKey(group);
     if (!groupKeys.has(key)) {
       groupKeys.add(key);
@@ -215,13 +228,40 @@ function changelogPath(scope) { return path.join(scopeDir(scope), 'changelog.jso
 /** 人工改过的体积重除数 (独立存, 整表导入不会冲掉) */
 function divsPath(scope) { return path.join(scopeDir(scope), 'divs.json'); }
 
-/** 原子写: 先写 .tmp 再 rename */
+/** 原子写: 先写唯一临时文件再 rename, 避免跨进程 .tmp 冲突 */
 function atomicWrite(file, text) {
   ensureDir(path.dirname(file));
-  const tmp = file + '.tmp';
+  const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
   fs.writeFileSync(tmp, text, { encoding: 'utf8', mode: 0o600 });
   try { fs.chmodSync(tmp, 0o600); } catch (e) { /* Windows 忽略 */ }
   fs.renameSync(tmp, file);
+}
+
+const metaCache = new Map(); // ratesPath -> { mtimeMs, size, rev, updatedAt, hasData, tiers }
+
+/** 轻量读取版本元数据 (按 mtime/size 缓存, 避免 /api/version 每次同步解析整份 rates.json) */
+function loadMeta(scope) {
+  const RATES = ratesPath(scope);
+  if (!fs.existsSync(RATES)) {
+    metaCache.delete(RATES);
+    return { rev: 0, updatedAt: null, hasData: false, tiers: 0 };
+  }
+  const st = fs.statSync(RATES);
+  const hit = metaCache.get(RATES);
+  if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) {
+    return { rev: hit.rev, updatedAt: hit.updatedAt, hasData: hit.hasData, tiers: hit.tiers };
+  }
+  const cur = load(scope);
+  const info = {
+    mtimeMs: st.mtimeMs,
+    size: st.size,
+    rev: cur.rev || 0,
+    updatedAt: cur.updatedAt || null,
+    hasData: !!cur.data,
+    tiers: ((cur.data && cur.data.tiers) || []).length,
+  };
+  metaCache.set(RATES, info);
+  return { rev: info.rev, updatedAt: info.updatedAt, hasData: info.hasData, tiers: info.tiers };
 }
 
 /**
@@ -434,6 +474,24 @@ function applyLocks(scope, data) {
   return { preserved, missing };
 }
 
+/** 预览态套用锁定价格（不修改 locks.json，返回副本供预览 diff 准确展示实际变化）。 */
+function previewLocks(scope, data) {
+  const locks = loadLocks(scope);
+  const tiers = (data && Array.isArray(data.tiers) ? data.tiers : []).map(t => {
+    const copy = Object.assign({}, t);
+    const l = locks[copy.id];
+    if (l) {
+      copy.price = l.price;
+      copy.fee = l.fee;
+      copy.locked = true;
+    } else {
+      delete copy.locked;
+    }
+    return copy;
+  });
+  return Object.assign({}, data, { tiers });
+}
+
 /** 保存整份数据集 (导入用) */
 function saveAll(scope, data, note, by) {
   data = normalizeData(data);
@@ -530,7 +588,7 @@ function addRate(scope, spec, by) {
 
   const lo = Number(spec.lo || 0);
   const hi = spec.hi === undefined || spec.hi === null || spec.hi === '' ? 999 : Number(spec.hi);
-  if (!isFinite(lo) || !isFinite(hi) || hi < lo) throw new Error('重量段不对');
+  if (!isFinite(lo) || !isFinite(hi) || lo < 0 || hi < lo) throw new Error('重量段不对');
 
   let firstKg = null, nextKg = null, nextPrice = null;
   if (mode === 'firstnext') {
@@ -587,6 +645,30 @@ function addRate(scope, spec, by) {
       lead: '', limits: '',
     });
   }
+
+  // 同步更新 countries 和 meta，否则新增新国家后前台下拉框看不到该国家
+  const countries = Array.isArray(cur.data.countries) ? cur.data.countries : (cur.data.countries = []);
+  if (!countries.some(c => c && c.name === country)) {
+    countries.push({ name: country, label: country });
+  }
+  const channels = new Map();
+  for (const g of groups) {
+    if (!channels.has(g.sheet)) channels.set(g.sheet, []);
+    channels.get(g.sheet).push(g);
+  }
+  const coveredCountries = new Set(groups.map(g => g.country));
+  cur.data.meta = Object.assign({}, (cur.data.meta && typeof cur.data.meta === 'object') ? cur.data.meta : {}, {
+    channels: channels.size,
+    groups: groups.length,
+    tiers: tiers.length,
+    countries: countries.length,
+    countriesAll: coveredCountries.size,
+    channelList: [...channels.entries()].map(([sh, list]) => ({
+      sheet: sh,
+      groups: list.length,
+      attr: [...new Set(list.map(g => g.attr || '通用'))].sort(),
+    })),
+  });
 
   const rev = (cur.rev || 0) + 1;
   const updatedAt = new Date().toISOString();
@@ -656,6 +738,9 @@ function diffTiers(oldTiers, newTiers) {
     }
     if (Number(o.fee) !== Number(t.fee)) {
       fields.push({ field: 'fee', label: '挂号费', before: o.fee, after: t.fee });
+    }
+    if (t.mode === 'firstnext' && Number(o.nextkg || 0) !== Number(t.nextkg || 0)) {
+      fields.push({ field: 'nextkg', label: '续重价', before: o.nextkg || 0, after: t.nextkg || 0 });
     }
     if (fields.length) {
       changed.push({ id: t.id, label: tierLabel(t), fields });
@@ -833,34 +918,18 @@ function setDiv(scope, key, div, by) {
   const ruleMap = buildRuleMap(cur.data.rules);
   const overrides = loadDivs(scope);
 
-  // 旧值: 从**原始**数据算 (cur.data 是原始的, 因为 load() 不套 overrides)
-  const oldInfo = divInfo(g, ruleMap);
+  // autoInfo = 当前 rates.json 里的自动取值; beforeInfo = 修改前实际生效的取值（含已有人工覆盖）
+  const autoInfo = divInfo(g, ruleMap);
+  const existingOv = overrides[key];
+  const beforeInfo = existingOv
+    ? { div: Number(existingOv.div), src: '人工填写' }
+    : { div: autoInfo.div, src: autoInfo.src };
 
   if (div === null || div === undefined || div === '') {
-    // 恢复自动: 回到原来的来源, 而不是把 countryDiv 删掉
-    const ov = overrides[key];
-    if (ov && ov.orig && ov.orig.div) {
-      // 原来有 countryDiv -> 原样恢复 (值 + 来源都回来)
-      g.countryDiv = ov.orig.div;
-      g.countryDivSrc = ov.orig.src;
-      delete g.divOverride;
-      const rev = (cur.rev || 0) + 1;
-      const updatedAt = new Date().toISOString();
-      ensureDir(scopeDir(scope));
-      atomicWrite(ratesPath(scope), JSON.stringify({ rev, updatedAt, data: cur.data }));
-      delete overrides[key];
-      saveDivs(scope, overrides);
-      appendChange(scope, {
-        at: updatedAt, rev, by: by || 'admin', kind: 'div',
-        id: key, label: divLabel(g),
-        before: { div: oldInfo.div, src: oldInfo.src },
-        after: { div: ov.orig.div, src: divSrcName(ov.orig.src) },
-      });
-      return { rev, updatedAt, key, div: ov.orig.div, src: divSrcName(ov.orig.src) };
-    }
-    // 原来就没有 countryDiv -> 直接删掉覆盖
+    // 恢复自动: 仅清除 divs.json 里的人工覆盖，不拿旧 orig 覆盖 rates.json（防止冲掉期间整表导入的新除数）
     delete overrides[key];
     saveDivs(scope, overrides);
+    delete g.divOverride;
     const rev = (cur.rev || 0) + 1;
     const updatedAt = new Date().toISOString();
     ensureDir(scopeDir(scope));
@@ -868,10 +937,10 @@ function setDiv(scope, key, div, by) {
     appendChange(scope, {
       at: updatedAt, rev, by: by || 'admin', kind: 'div',
       id: key, label: divLabel(g),
-      before: { div: oldInfo.div, src: oldInfo.src },
-      after: { div: oldInfo.div, src: oldInfo.src },
+      before: beforeInfo,
+      after: { div: autoInfo.div, src: autoInfo.src },
     });
-    return { rev, updatedAt, key, div: oldInfo.div, src: oldInfo.src };
+    return { rev, updatedAt, key, div: autoInfo.div, src: autoInfo.src };
   }
 
   const v = Number(div);
@@ -879,7 +948,7 @@ function setDiv(scope, key, div, by) {
   if (v > 100000) throw new Error('体积数太大了, 检查是否输错');
   if (v < 100) throw new Error('体积数太小了 (一般 4000~20000), 检查是否输错');
 
-  // 第一次覆盖时记住原值和原来源, 供「恢复自动」用
+  // 第一次覆盖时记住原值和原来源作为审计参考
   if (!overrides[key]) {
     overrides[key] = {
       div: v,
@@ -900,7 +969,7 @@ function setDiv(scope, key, div, by) {
   appendChange(scope, {
     at: updatedAt, rev, by: by || 'admin', kind: 'div',
     id: key, label: divLabel(g),
-    before: { div: oldInfo.div, src: oldInfo.src },
+    before: beforeInfo,
     after: { div: v, src: '人工填写' },
   });
   return { rev, updatedAt, key, div: v, src: '人工填写' };
@@ -1011,8 +1080,8 @@ module.exports = {
   normalizeData, diffTiers, changeSummary, tierLabel,
   divKey, divKeyOfTier, divInfo, buildRuleMap, listDivs, setDiv,
   divsPath, loadDivs, saveDivs, applyDivOverrides, divLabel, divSrcName, loadView,
-  load, saveAll, updateRate, addRate, ensureIds, appendChange, readChanges, countChanges,
-  setLock, loadLocks, saveLocks, applyLocks,
+  load, loadMeta, saveAll, updateRate, addRate, ensureIds, appendChange, readChanges, countChanges,
+  setLock, loadLocks, saveLocks, applyLocks, previewLocks,
   getToken, checkToken, atomicWrite,
   DATA_DIR, USERS_DIR, TOKEN_FILE, DEFAULT_SCOPE,
   scopeDir, ratesPath, locksPath, changelogPath, sanitizeScope, migrateLegacy,

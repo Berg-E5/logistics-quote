@@ -57,7 +57,7 @@ createApp({components:{AppSidebar:A.AppSidebar,AppHeader:A.AppHeader,LoginGate:A
     </section>
     <section class="sec-panel"><div class="sec-ph"><h3>登录失败锁定</h3><button @click="unlockAll">全部解封</button></div>
       <div class="tablewrap" v-if="locks.length"><table><thead><tr><th>IP</th><th>原因</th><th>剩余</th><th>操作</th></tr></thead><tbody>
-      <tr v-for="l in locks" :key="l.ip"><td><code>{{ l.ip }}</code></td><td>{{ l.kind==='login'?'登录失败':'注册频繁' }}</td><td>{{ remain(l.remainSec) }}</td><td><button @click="unlock(l.ip)">解封</button></td></tr>
+      <tr v-for="l in locks" :key="l.ip + ':' + l.kind"><td><code>{{ l.ip }}</code></td><td>{{ l.kind==='login'?'登录失败':'注册频繁' }}</td><td>{{ remain(l.remainSec) }}</td><td><button @click="unlock(l.ip)">解封</button></td></tr>
       </tbody></table></div><div class="empty" v-else>当前没有被锁定的 IP</div>
     </section>
   </div>

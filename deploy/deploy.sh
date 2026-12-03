@@ -2,28 +2,47 @@
 # 物流报价网站 —— 更新已安装的服务器
 #
 # 用法:
-#   bash deploy/deploy.sh root@169.40.117.164 quote.byberg.store
+#   bash deploy/deploy.sh <user@host> <域名>
+#   例: bash deploy/deploy.sh root@your-server quote.example.com
+#   也可通过环境变量指定: QUOTE_DEPLOY_HOST / QUOTE_DEPLOY_DOMAIN
 #
 # 数据目录不会被覆盖。部署前会先生成一次加密备份，然后更新 Python venv、
 # systemd、nginx 和安全响应头，最后做本机与公网自检。
 set -euo pipefail
 
-HOST="${1:-root@169.40.117.164}"
-DOMAIN="${2:-quote.byberg.store}"
+HOST="${1:-${QUOTE_DEPLOY_HOST:-}}"
+DOMAIN="${2:-${QUOTE_DEPLOY_DOMAIN:-}}"
 LOCAL="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-REMOTE_DIR="/var/www/${DOMAIN}"
 SSH_OPTS=(-o BatchMode=yes -o StrictHostKeyChecking=accept-new)
 
+if [ -z "$HOST" ] || [ -z "$DOMAIN" ]; then
+  echo "用法: bash deploy/deploy.sh <user@host> <域名>" >&2
+  echo "  例: bash deploy/deploy.sh root@your-server quote.example.com" >&2
+  exit 1
+fi
 if ! printf '%s' "$DOMAIN" | grep -Eq '^[A-Za-z0-9.-]+$'; then
   echo "域名不合法: $DOMAIN" >&2
   exit 1
 fi
+REMOTE_DIR="/var/www/${DOMAIN}"
 
 echo "=== 部署目标: ${HOST} (${DOMAIN}) ==="
 echo "[1/6] 上传程序文件"
 ssh "${SSH_OPTS[@]}" "$HOST" "mkdir -p '$REMOTE_DIR'"
-tar czf - -C "$LOCAL" server public deploy |
-  ssh "${SSH_OPTS[@]}" "$HOST" "tar xzf - -C '$REMOTE_DIR'"
+UPLOAD_ITEMS=(server public deploy index.html engine.js)
+[ -d "$LOCAL/scripts" ] && UPLOAD_ITEMS+=(scripts)
+[ -d "$LOCAL/脚本" ] && UPLOAD_ITEMS+=("脚本")
+tar czf - --exclude='__pycache__' --exclude='*.pyc' --exclude='*.xlsx' \
+  --exclude='后台地址.txt' --exclude='data_v2.js' --exclude='data_v2.json' \
+  -C "$LOCAL" "${UPLOAD_ITEMS[@]}" |
+  ssh "${SSH_OPTS[@]}" "$HOST" "
+    set -e
+    tar xzf - -C '$REMOTE_DIR'
+    if [ -d '$REMOTE_DIR/脚本' ] && [ -d '$REMOTE_DIR/scripts' ]; then
+      cp -af '$REMOTE_DIR/脚本/.' '$REMOTE_DIR/scripts/'
+    fi
+    rm -f '$REMOTE_DIR/public/data_v2.js'
+  "
 
 echo "[2/6] 更新锁定 Python 环境并备份当前数据"
 ssh "${SSH_OPTS[@]}" "$HOST" "
@@ -66,25 +85,27 @@ ssh "${SSH_OPTS[@]}" "$HOST" "
   journalctl -u quote-server -n 8 --no-pager
 "
 
-echo "[4/6] 更新 nginx"
-ssh "${SSH_OPTS[@]}" "$HOST" "
-  set -e
-  cp '$REMOTE_DIR/deploy/nginx-quote.conf' /etc/nginx/sites-available/${DOMAIN}
-  ln -sf /etc/nginx/sites-available/${DOMAIN} /etc/nginx/sites-enabled/${DOMAIN}
-  nginx -t
-  systemctl reload nginx
-"
-
-echo "[5/6] 检查 HTTPS 证书"
+echo "[4/6] 检查 HTTPS 证书并更新 nginx"
 if ssh "${SSH_OPTS[@]}" "$HOST" "test -f /etc/letsencrypt/live/${DOMAIN}/fullchain.pem"; then
   echo "  证书已存在；日常续签由 certbot.timer 负责"
 else
   ssh "${SSH_OPTS[@]}" "$HOST" "
+    set -e
     apt-get install -y certbot python3-certbot-nginx
-    certbot --nginx -d ${DOMAIN} --non-interactive --agree-tos --redirect \
+    certbot certonly --nginx -d '${DOMAIN}' --non-interactive --agree-tos \
       --register-unsafely-without-email
   "
 fi
+
+echo "[5/6] 应用 nginx 配置"
+ssh "${SSH_OPTS[@]}" "$HOST" "
+  set -e
+  sed 's#quote\.byberg\.store#${DOMAIN}#g' '$REMOTE_DIR/deploy/nginx-quote.conf' \
+    > /etc/nginx/sites-available/${DOMAIN}
+  ln -sf /etc/nginx/sites-available/${DOMAIN} /etc/nginx/sites-enabled/${DOMAIN}
+  nginx -t
+  systemctl reload nginx
+"
 
 echo "[6/6] 自检"
 ssh "${SSH_OPTS[@]}" "$HOST" "

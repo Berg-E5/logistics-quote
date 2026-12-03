@@ -131,7 +131,45 @@ test('安全响应头和跨站写入拦截生效', async t => {
   const version = await waitForServer(base + '/api/version', child);
   assert.equal(version.status, 200);
   assert.match(version.headers.get('content-security-policy') || '', /object-src 'none'/);
+  assert.doesNotMatch(version.headers.get('content-security-policy') || '', /unsafe-eval/);
   assert.match(version.headers.get('permissions-policy') || '', /camera=\(\)/);
+
+  // 后台 Vue 页面必须放行 'unsafe-eval'，否则全部后台页面白屏
+  const adminPage = await fetch(base + '/admin');
+  assert.equal(adminPage.status, 200);
+  assert.match(adminPage.headers.get('content-security-policy') || '', /unsafe-eval/);
+
+  // 畸形 URL 编码必须返回 400 而不能把整个 Node 进程打崩
+  const badUri = await fetch(base + '/%ZZ');
+  assert.equal(badUri.status, 400);
+  const alive = await fetch(base + '/api/version');
+  assert.equal(alive.status, 200);
+
+  // 即使 public/data_v2.js 意外存在于磁盘，/%2fdata_v2.js 与 //data_v2.js 也绝不能绕过鉴权泄露
+  const roguePublicData = path.join(root, 'public', 'data_v2.js');
+  const hadRogue = fs.existsSync(roguePublicData);
+  if (!hadRogue) fs.writeFileSync(roguePublicData, 'window.DATA = { secret: "LEAK" };\n', 'utf8');
+  t.after(() => {
+    if (!hadRogue && fs.existsSync(roguePublicData)) fs.rmSync(roguePublicData, { force: true });
+  });
+  for (const probe of ['/%2fdata_v2.js', '//data_v2.js', '/data_v2.js']) {
+    const res = await fetch(base + probe);
+    const txt = await res.text();
+    assert.equal(txt.includes('LEAK'), false, `${probe} 不应泄露 public/data_v2.js`);
+  }
+
+  // 登录后的空数据账号请求 /data_v2.js 必须得到空壳，不能穿透到静态文件
+  const loginRes = await fetch(base + '/api/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: 'admin', password: 'ReviewAdmin123' }),
+  });
+  assert.equal(loginRes.status, 200);
+  const cookie = (loginRes.headers.getSetCookie?.()[0] || loginRes.headers.get('set-cookie')).split(';')[0];
+  const emptyTenantDataJs = await fetch(base + '/data_v2.js', { headers: { Cookie: cookie } });
+  const emptyTxt = await emptyTenantDataJs.text();
+  assert.equal(emptyTenantDataJs.status, 200);
+  assert.equal(emptyTxt.trim(), 'window.DATA = null;');
 
   const blocked = await fetch(base + '/api/login', {
     method: 'POST',
@@ -144,6 +182,40 @@ test('安全响应头和跨站写入拦截生效', async t => {
   assert.equal(blocked.status, 403);
   assert.match(await blocked.text(), /跨站写入/);
   assert.equal(stderr.includes('关键数据初始化失败'), false);
+});
+
+test('公开注册未显式指定归属工作区时拒绝注册', async t => {
+  const dataDir = tempDir('quote-reg-owner-');
+  const port = await freePort();
+  const child = spawn(process.execPath, [serverEntry], {
+    cwd: root,
+    env: {
+      ...process.env,
+      HOST: '127.0.0.1',
+      PORT: String(port),
+      QUOTE_DATA_DIR: dataDir,
+      QUOTE_FX_OFF: '1',
+      QUOTE_REGISTRATION_OPEN: '1',
+      QUOTE_REGISTRATION_OWNER: '',
+      QUOTE_SUPPRESS_ADMIN_PASSWORD_LOG: '1',
+      ADMIN_PASSWORD: 'ReviewAdmin123',
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+    windowsHide: true,
+  });
+  t.after(() => {
+    if (child.exitCode == null) child.kill('SIGKILL');
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  });
+  const base = `http://127.0.0.1:${port}`;
+  await waitForServer(base + '/api/version', child);
+  const res = await fetch(base + '/api/register', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: 'stranger', password: 'Password123', confirm: 'Password123' }),
+  });
+  assert.equal(res.status, 403);
+  assert.match(await res.text(), /QUOTE_REGISTRATION_OWNER/);
 });
 
 test('CLI 使用 QUOTE_DATA_DIR 中的管理令牌', async t => {

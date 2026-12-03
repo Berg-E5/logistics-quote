@@ -31,7 +31,7 @@ LockPersonality=true
 RestrictRealtime=true
 CapabilityBoundingSet=
 SystemCallArchitectures=native
-ReadWritePaths=/var/www/quote.byberg.store/data /var/www/quote.byberg.store/data_v2.js /var/www/quote.byberg.store/public/data_v2.js
+ReadWritePaths=/var/www/quote.byberg.store/data /var/www/quote.byberg.store/data_v2.js
 StandardOutput=journal
 StandardError=journal
 

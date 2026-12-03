@@ -32,7 +32,7 @@ jobs:
         run: npm audit
       - name: Build unsigned NSIS installer
         run: npm run dist
-      - name: Verify installer
+      - name: Verify installer and generate SHA256SUMS
         shell: powershell
         run: |
           $installer = Get-ChildItem "dist\LogisticsQuote-Setup-*-x64.exe" |
@@ -40,17 +40,22 @@ jobs:
             Select-Object -First 1
           if (-not $installer) { throw "Installer was not produced" }
           if ($installer.Length -lt 20MB) { throw "Installer is unexpectedly small" }
-          Get-FileHash -Algorithm SHA256 -LiteralPath $installer.FullName |
-            Format-List | Out-String | Write-Host
+          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $installer.FullName).Hash.ToLowerInvariant()
+          "$hash  $($installer.Name)" | Set-Content -Path "dist\SHA256SUMS.txt" -Encoding ascii
+          Get-Content "dist\SHA256SUMS.txt" | Write-Host
       - uses: actions/upload-artifact@v4
         with:
           name: windows-installer
-          path: desktop/dist/LogisticsQuote-Setup-*-x64.exe
+          path: |
+            desktop/dist/LogisticsQuote-Setup-*-x64.exe
+            desktop/dist/SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 30
       - name: Attach installer to tagged release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: desktop/dist/LogisticsQuote-Setup-*-x64.exe
+          files: |
+            desktop/dist/LogisticsQuote-Setup-*-x64.exe
+            desktop/dist/SHA256SUMS.txt
           generate_release_notes: true

@@ -61,7 +61,7 @@ def apply_div(groups, divrules, rules=None, keep_existing=False):
         # 清掉上一轮的结果 (keep_existing 时先留着原值)
         g.pop("countryDiv", None)
         g.pop("countryDivSrc", None)
-        g.pop("countryDivMinKg", None)
+        g.pop("countryMinKg", None)
         g.pop("countryDivUncertain", None)
         if keep_existing and prev_div is not None:
             g["countryDiv"] = prev_div

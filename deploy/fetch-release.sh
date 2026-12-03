@@ -20,23 +20,23 @@ set -euo pipefail
 DOMAIN="${1:-}"
 DIR="${2:-}"
 SKIP_SSL="${3:-}"
-SRC="${QUOTE_RELEASE_HOST:-root@169.40.117.164}"
-RELEASE_DIR="/root/quote-release"
-SSH_OPTS="-o StrictHostKeyChecking=accept-new"
+SRC="${QUOTE_RELEASE_HOST:-}"
+RELEASE_DIR="${QUOTE_RELEASE_DIR:-/root/quote-release}"
+SSH_OPTS=(-o StrictHostKeyChecking=accept-new)
 
-if [ -z "$DOMAIN" ]; then
-  echo "用法: sudo bash fetch-release.sh <你的域名> [安装目录] [skip-ssl]"
-  echo "  例: sudo bash fetch-release.sh quote.example.com"
-  echo "  发布源可以用环境变量换: QUOTE_RELEASE_HOST=user@host"
+if [ -z "$DOMAIN" ] || [ -z "$SRC" ]; then
+  echo "用法: QUOTE_RELEASE_HOST=user@release-host sudo -E bash fetch-release.sh <你的域名> [安装目录] [skip-ssl]"
+  echo "  例: QUOTE_RELEASE_HOST=root@your-release-server sudo -E bash fetch-release.sh quote.example.com"
   exit 1
 fi
 
-WORK=/tmp/quote-fetch
-mkdir -p "$WORK"
+WORK="$(mktemp -d /tmp/quote-fetch.XXXXXX)"
+cleanup() { rm -rf -- "$WORK"; }
+trap cleanup EXIT
 cd "$WORK"
 
 echo "==> [1/4] 从 $SRC 拉发布包"
-if ! scp $SSH_OPTS -q "$SRC:$RELEASE_DIR/quote-install-latest.tar.gz" . 2>/dev/null; then
+if ! scp "${SSH_OPTS[@]}" -q "$SRC:$RELEASE_DIR/quote-install-latest.tar.gz" . 2>/dev/null; then
   echo "!! 拉不到发布包。请检查:"
   echo "   - 能不能 ssh 到 $SRC:  ssh $SRC"
   echo "   - 或者手工下载后重跑本脚本 (包里已有 deploy/install.sh)"
@@ -46,16 +46,21 @@ ls -la quote-install-latest.tar.gz
 
 echo
 echo "==> [2/4] 校验"
-if scp $SSH_OPTS -q "$SRC:$RELEASE_DIR/SHA256SUMS" . 2>/dev/null && command -v sha256sum >/dev/null 2>&1; then
+if [ "${QUOTE_SKIP_VERIFY:-0}" = "1" ]; then
+  echo "    已显式设置 QUOTE_SKIP_VERIFY=1，跳过 SHA256 校验"
+else
+  command -v sha256sum >/dev/null 2>&1 || { echo "!! 缺少 sha256sum，拒绝在未校验下解包" >&2; exit 1; }
+  if ! scp "${SSH_OPTS[@]}" -q "$SRC:$RELEASE_DIR/SHA256SUMS" . 2>/dev/null; then
+    echo "!! 无法拉取 SHA256SUMS，拒绝在未校验下继续安装 (确认可信时可设 QUOTE_SKIP_VERIFY=1)" >&2
+    exit 1
+  fi
   if sha256sum -c SHA256SUMS --ignore-missing 2>&1 | grep -q ': OK'; then
     echo "    校验通过"
   else
-    echo "!! 校验失败, 包可能传坏了, 停在这里"
+    echo "!! 校验失败, 包可能传坏了, 停在这里" >&2
     sha256sum -c SHA256SUMS --ignore-missing || true
     exit 1
   fi
-else
-  echo "    (拿不到校验文件, 跳过)"
 fi
 
 echo

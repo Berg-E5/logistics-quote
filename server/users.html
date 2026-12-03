@@ -160,7 +160,7 @@
 <script src="/admin-common.js"></script>
 <script>
 const A = window.QuoteAdmin;
-const { createApp, ref, computed, onMounted } = Vue;
+const { createApp, ref, computed, onMounted, onUnmounted } = Vue;
 
 createApp({
   components: {
@@ -364,8 +364,8 @@ createApp({
       })) return;
       try {
         await A.api('/api/users/' + encodeURIComponent(u.username) + '/sessions', { method: 'DELETE' });
-        loadErr.value = `已让「${u.username}」退出所有设备`;
-        A.notify('已撤销该账号的全部会话', 'ok');
+        loadErr.value = '';
+        A.notify(`已让「${u.username}」退出所有设备`, 'ok');
       } catch (e) {
         loadErr.value = '操作失败: ' + e.message;
       }
@@ -375,7 +375,9 @@ createApp({
       const isAdmin = u.role === 'admin';
       const canDel = !isAdmin && u.username !== me.value.user;
       if (!canDel) return;
-      const extra = u.hasData ? `，包括它的 ${u.tiers} 条费率数据和全部改动记录` : '';
+      const extra = u.shared
+        ? '（不影响所属管理员的价格表数据）'
+        : (u.hasData ? `，包括它的 ${u.tiers} 条费率数据和全部改动记录` : '');
       if (!await A.confirmAction({
         title: '删除账号',
         message: `确定删除账号「${u.username}」吗？${extra}\n删了就找不回来了。`,
@@ -470,12 +472,35 @@ createApp({
 
     async function logout() {
       try { await A.api('/api/logout', { method: 'POST' }); } catch (e) { /* ignore */ }
-      location.href = '/admin';
+      location.href = '/';
+    }
+
+    function onKey(e) {
+      const tag = (e.target && e.target.tagName || '').toLowerCase();
+      const typing = tag === 'input' || tag === 'textarea' || tag === 'select'
+        || (e.target && e.target.isContentEditable);
+      if (e.key === 'Escape') {
+        if (resetTarget.value) resetTarget.value = null;
+        else if (createdAccount.value) createdAccount.value = null;
+        else if (selectedUser.value) selectedUser.value = null;
+        else if (showPwd.value && !mustChange.value) showPwd.value = false;
+        return;
+      }
+      if (typing || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.key === '/') {
+        e.preventDefault();
+        const box = document.querySelector('.bar input[type=search]');
+        if (box) { box.focus(); box.select(); }
+      }
     }
 
     onMounted(async () => {
+      document.addEventListener('keydown', onKey);
       try { await afterLogin(); }
       catch (e) { logged.value = false; }
+    });
+    onUnmounted(() => {
+      document.removeEventListener('keydown', onKey);
     });
 
     return {
@@ -624,7 +649,7 @@ createApp({
                   </tr>
                 </thead>
                 <tbody id="lockrows">
-                  <tr v-for="l in locks" :key="l.ip" class="locked">
+                  <tr v-for="l in locks" :key="l.ip + ':' + l.kind" class="locked">
                     <td class="ip"><code>{{ l.ip }}</code></td>
                     <td>{{ l.kind === 'login' ? '登录失败' : '注册太频繁' }}</td>
                     <td class="num">{{ l.count }}</td>

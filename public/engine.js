@@ -208,8 +208,9 @@ function condHit(c, kg, L, W, H, div) {
       if (!over) return false;
     }
     else if (k === 'dim_ge') {
-      const need = v.slice().sort((a, b) => a - b);
-      if (!(d[0] >= need[0] && d[1] >= need[1] && d[2] >= need[2])) return false;
+      // d 为降序 [最长, 次长, 最短], 门槛也按降序逐边比对
+      const need = v.slice().sort((a, b) => b - a);
+      if (!(d[0] >= need[0] - EPS && d[1] >= need[1] - EPS && d[2] >= need[2] - EPS)) return false;
     }
   }
   return true;
@@ -217,7 +218,7 @@ function condHit(c, kg, L, W, H, div) {
 
 /**
  * 计算附加费。返回 { fee, list }。
- * sur 里 stack=false 的同名项只取最高一笔; stack=true 的累加。
+ * 同名项只取最高一笔; stack=false 的组只取最高一笔; 不同名且 stack=true 的累加。
  * manual=true 的只提示, 不计入金额。
  */
 function evalSurcharges(sur, kg, L, W, H, div) {
@@ -236,9 +237,20 @@ function evalSurcharges(sur, kg, L, W, H, div) {
   }
   if (!hit.length) return { fee: 0, list: [] };
 
-  // 不叠加组 (同名或 stack=false) 只取最高
-  const noStack = hit.filter(x => !x.stack);
-  const stack = hit.filter(x => x.stack);
+  // 先按同名去重（同类附加费多条件同时命中时只取最高一笔）
+  const byName = new Map();
+  for (const item of hit) {
+    const key = String(item.name || '');
+    const prev = byName.get(key);
+    if (!prev || item.fee > prev.fee) {
+      byName.set(key, item);
+    }
+  }
+  const deduped = [...byName.values()];
+
+  // 不叠加组 (stack=false) 之间只取最高一笔; stack=true 的不同名项累加
+  const noStack = deduped.filter(x => !x.stack);
+  const stack = deduped.filter(x => x.stack);
   let fee = stack.reduce((a, b) => a + b.fee, 0);
   const list = stack.slice();
   if (noStack.length) {
@@ -263,15 +275,45 @@ function feeByBand(bands, kg) {
   const single = bands.find(b => !/\d+\s*-\s*\d+/.test(String(b.label)));
   if (single) return single.fee;
 
-  let chosen = null;
+  const parsed = [];
   for (const b of bands) {
     const m = String(b.label).match(/(\d+(?:\.\d+)?)\s*-\s*(\d+(?:\.\d+)?)/);
     if (!m) continue;
-    const hi = parseFloat(m[2]);
-    if (kg <= hi) { chosen = b; break; }
-    if (!chosen) chosen = b;
+    parsed.push({ hi: parseFloat(m[2]), fee: b.fee });
   }
-  return chosen ? chosen.fee : 0;
+  if (!parsed.length) return 0;
+  parsed.sort((a, b) => a.hi - b.hi);
+  for (const b of parsed) {
+    if (kg <= b.hi + EPS) return b.fee;
+  }
+  // 超过全部档位上限时退回最高档，而非最低档
+  return parsed[parsed.length - 1].fee;
+}
+
+/**
+ * 匹配单个费率档:
+ * - 始终返回单条档位，避免相邻档位触碰时重复收费；
+ * - 兼容 pack_data.py / dedupeBands 减 0.001 留下的微小缝隙 (<=0.002kg)，
+ *   防止例如 0.4995kg 落入 [0, 0.499] 与 [0.5, 1.0] 之间的死区被误判不可发。
+ */
+function matchTier(lib, mode, chg) {
+  const candidates = (lib || [])
+    .filter(t => t.mode === mode)
+    .slice()
+    .sort((a, b) => a.lo - b.lo || a.hi - b.hi);
+  if (!candidates.length) return null;
+  for (const t of candidates) {
+    if (t.lo <= chg + EPS && t.hi >= chg - EPS) return t;
+  }
+  for (let i = 0; i + 1 < candidates.length; i++) {
+    const prev = candidates[i];
+    const next = candidates[i + 1];
+    const gap = next.lo - prev.hi;
+    if (gap > 0 && gap <= 0.002 + EPS && chg > prev.hi && chg < next.lo) {
+      return prev;
+    }
+  }
+  return null;
 }
 
 /**
@@ -312,7 +354,8 @@ function quote(q, lib, inp, rule, preferRates) {
     const factors = { 0.30: 0.7, 0.35: 0.65, 0.40: 0.6 };
     // 报价表与原计算器全部以人民币(RMB)计价。
     // fx > 0 时按用户填的汇率 (1 外币 = fx 元) 换算当地售价; fx = 0 则不换算。
-    const fxRate = Number(inp.fx) || 0;
+    const fxRaw = Number(inp.fx);
+    const fxRate = isFinite(fxRaw) && fxRaw > 0 ? fxRaw : 0;
     o.fx = fxRate;
     for (const pct of [0.30, 0.35, 0.40]) {
       const sell = o.total / factors[pct] / extra;
@@ -406,6 +449,14 @@ function quote(q, lib, inp, rule, preferRates) {
       }
       out.note = w.reason + ' (按体积重计费)';
     }
+  } else if (!rateLimited && preferRates && q.countryMinKg != null) {
+    // 没有旧计算器 rule 时，报价表逐国起收重量 (countryMinKg) 仍必须生效
+    const w = checkWeight(Number(q.countryMinKg), null, kg);
+    if (!w.ok) {
+      out.blocked = true;
+      out.note = w.reason + ', 不可发';
+      return finalize(out);
+    }
   }
 
   // ---- 计费重 ----
@@ -476,35 +527,31 @@ function quote(q, lib, inp, rule, preferRates) {
       out.matched = true;
     }
   } else {
-    // 通用费率库
+    // 通用费率库 (单档匹配 + dedupeBands 微缝隙桥接，避免重复收费与 0.001kg 盲区)
     if (q.mode === 'band') {
-      const hits = lib.filter(t =>
-        t.mode === 'band' && t.lo <= chg + EPS && t.hi >= chg - EPS);
-      if (hits.length) {
+      const hit = matchTier(lib, 'band', chg);
+      if (hit) {
         out.matched = true;
-        freight = hits.reduce((s, t) => s + (t.price || 0), 0) * chg;
-        fee = hits.reduce((s, t) => s + (t.fee || 0), 0);
+        freight = (hit.price || 0) * chg;
+        fee = hit.fee || 0;
       }
     } else if (q.mode === 'firstnext') {
-      const hits = lib.filter(t =>
-        t.mode === 'firstnext' && t.lo <= chg + EPS && t.hi >= chg - EPS);
-      if (hits.length) {
+      const hit = matchTier(lib, 'firstnext', chg);
+      if (hit) {
         out.matched = true;
-        const t = hits[0];
-        const fkg = t.first_kg || 0;
-        const nkg = t.next_kg || 0;
+        const fkg = hit.first_kg || 0;
+        const nkg = hit.next_kg || 0;
         let units = Math.max(0, chg - fkg);
         if (nkg > 0) units = Math.ceil(round9(units / nkg));
-        freight = (t.price || 0) + (t.nextkg || 0) * units;
-        fee = hits.reduce((s, x) => s + (x.fee || 0), 0);
+        freight = (hit.price || 0) + (hit.nextkg || 0) * units;
+        fee = hit.fee || 0;
       }
     } else { // divider
-      const hits = lib.filter(t =>
-        t.mode === 'divider' && t.lo <= chg + EPS && t.hi >= chg - EPS);
-      if (hits.length) {
+      const hit = matchTier(lib, 'divider', chg);
+      if (hit) {
         out.matched = true;
-        freight = hits.reduce((s, t) => s + (t.price || 0), 0) * chg;
-        fee = hits.reduce((s, t) => s + (t.fee || 0), 0);
+        freight = (hit.price || 0) * chg;
+        fee = hit.fee || 0;
       }
     }
   }
@@ -516,7 +563,7 @@ function quote(q, lib, inp, rule, preferRates) {
   if (!out.matched && !out.blocked) {
     out.blocked = true;
     out.note = (lib && lib.length)
-      ? `计费重 ${round2(Math.max(kg, volKgOf(L, W, H, divEarly)))}kg 超出该渠道重量段`
+      ? `计费重 ${out.chargeKg}kg 超出该渠道重量段`
       : '该渠道在此线路没有报价';
   }
 
@@ -562,7 +609,7 @@ function quoteAll(groups, lib, inp, ruleMap, preferRates) {
     const r = quote(g, tiers, inp, rule, preferRates);
     rows.push(Object.assign({}, g, r));
   }
-  const valid = rows.filter(r => r.matched && !r.overLimit && r.total > 0);
+  const valid = rows.filter(r => r.matched && !r.blocked && !r.overLimit && r.total > 0);
   let best = null;
   for (const r of valid) if (!best || r.total < best.total) best = r;
   for (const r of rows) r.isBest = !!(best && r === best);
@@ -570,7 +617,7 @@ function quoteAll(groups, lib, inp, ruleMap, preferRates) {
 }
 
 const API = {
-  dedupeBands, volumetricWeight, chargeableWeight, quote, quoteAll, round2,
+  dedupeBands, matchTier, volumetricWeight, chargeableWeight, quote, quoteAll, round2,
   checkDims, checkWeight, feeByBand, ruleKey, oversizeFee, overLimit
 };
 if (typeof module !== 'undefined' && module.exports) {
