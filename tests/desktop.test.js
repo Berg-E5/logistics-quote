@@ -14,7 +14,7 @@ const setupJs = fs.readFileSync(path.join(desktop, 'setup.js'), 'utf8');
 const preload = fs.readFileSync(path.join(desktop, 'preload.js'), 'utf8');
 
 test('Windows 客户端是只包含远程界面的轻量安装包', () => {
-  assert.equal(pkg.version, '1.5.0');
+  assert.equal(pkg.version, '1.5.1');
   assert.equal(pkg.build.extraResources, undefined);
   assert.doesNotMatch(pkg.scripts.start, /prepare:python/);
   assert.doesNotMatch(pkg.scripts.dist, /prepare:python/);
