@@ -16,15 +16,16 @@
   },
   "devDependencies": {
     "electron": "45.4.1",
-    "electron-builder": "26.18.0"
+    "electron-builder": "26.18.1"
   },
   "overrides": {
     "@electron/universal": {
-      "minimatch": "11.0.1"
+      "minimatch": "11.0.10"
     },
     "app-builder-lib": {
-      "minimatch": "11.0.1"
-    }
+      "minimatch": "11.0.10"
+    },
+    "tar": "8.1.0"
   },
   "build": {
     "appId": "com.berg.logisticsquote",
