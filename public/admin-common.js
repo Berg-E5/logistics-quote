@@ -256,6 +256,9 @@
   };
 
   /* ------------------------------------------------------------ 组件们 */
+  const drawerOpen = ref(false);
+  function toggleDrawer() { drawerOpen.value = !drawerOpen.value; }
+  function closeDrawer() { drawerOpen.value = false; }
 
   /** 服务端工作台左侧导航。只在登录后渲染，登录页保持简洁。 */
   const AppSidebar = {
@@ -284,43 +287,57 @@
       const here = ref('');
       function syncShell() {
         document.body.classList.toggle('admin-shell', visible.value);
+        if (!visible.value) drawerOpen.value = false;
+      }
+      function onKey(e) {
+        if (e.key === 'Escape' && drawerOpen.value) drawerOpen.value = false;
       }
       watch(visible, syncShell);
       onMounted(() => {
         syncShell();
         here.value = location.pathname.replace(/\/$/, '');
+        document.addEventListener('keydown', onKey);
       });
       onUnmounted(() => {
         document.body.classList.remove('admin-shell');
+        document.removeEventListener('keydown', onKey);
+        drawerOpen.value = false;
       });
-      return { visible, links, here };
+      return { visible, links, here, drawerOpen, closeDrawer };
     },
     template: `
-      <aside class="appsidebar" v-if="visible">
-        <a class="sb-brand" href="/admin/overview" aria-label="物流报价工作台">
-          <span class="sb-logo"><i></i><i></i><i></i><i></i></span>
-          <span><b>物流报价</b><small>MANAGEMENT CONSOLE</small></span>
-        </a>
-        <div class="sb-workspace">
-          <span>当前工作区</span>
-          <b>{{ workspace || user }}</b>
-          <small>{{ system ? '总管理员' : '管理员' }}</small>
-        </div>
-        <nav class="sb-nav" aria-label="后台管理">
-          <a v-for="l in links" :key="l.href" :href="l.href"
-             :class="{on: here === l.href.replace(/\\/$/, '')}">
-            <span class="sb-sym" aria-hidden="true">{{ l.sym }}</span>
-            <span>{{ l.text }}</span>
-          </a>
-        </nav>
-        <div class="sb-bottom">
-          <a href="/"><span class="sb-sym">↗</span><span>打开前台报价</span></a>
-          <div class="sb-user">
-            <span class="avatar">{{ user.charAt(0) }}</span>
-            <span><b>{{ user }}</b><small>{{ system ? '总管理员' : '管理员' }}</small></span>
+      <template v-if="visible">
+        <div class="sb-backdrop" :class="{open: drawerOpen}" @click="closeDrawer" aria-hidden="true"></div>
+        <aside class="appsidebar" :class="{'drawer-open': drawerOpen}">
+          <div style="display:flex;align-items:center;gap:6px">
+            <a class="sb-brand" href="/admin/overview" aria-label="物流报价工作台" style="flex:1;min-width:0">
+              <span class="sb-logo"><i></i><i></i><i></i><i></i></span>
+              <span><b>物流报价</b><small>MANAGEMENT CONSOLE</small></span>
+            </a>
+            <button type="button" class="sb-close" @click="closeDrawer" aria-label="关闭导航菜单">✕</button>
           </div>
-        </div>
-      </aside>
+          <div class="sb-workspace">
+            <span>当前工作区</span>
+            <b>{{ workspace || user }}</b>
+            <small>{{ system ? '总管理员' : '管理员' }}</small>
+          </div>
+          <nav class="sb-nav" aria-label="后台管理">
+            <a v-for="l in links" :key="l.href" :href="l.href"
+               :class="{on: here === l.href.replace(/\\/$/, '')}"
+               @click="closeDrawer">
+              <span class="sb-sym" aria-hidden="true">{{ l.sym }}</span>
+              <span>{{ l.text }}</span>
+            </a>
+          </nav>
+          <div class="sb-bottom">
+            <a href="/"><span class="sb-sym">↗</span><span>打开前台报价</span></a>
+            <div class="sb-user">
+              <span class="avatar">{{ user.charAt(0) }}</span>
+              <span><b>{{ user }}</b><small>{{ system ? '总管理员' : '管理员' }}</small></span>
+            </div>
+          </div>
+        </aside>
+      </template>
     `,
   };
 
@@ -373,17 +390,18 @@
           .map(l => ({ ...l, on: here === l.href.replace(/\/$/, '') }));
       });
       const back = computed(() => props.links.find(l => /^←/.test(l.text)) || null);
-      return { open, toggle, roleCn, emit, nav, back,
+      return { open, toggle, roleCn, emit, nav, back, drawerOpen, toggleDrawer,
                themeMode, themeSet: themeSetAndSync, themeOpen, toggleTheme, THEME_LABEL, THEME_SYM };
     },
     template: `
       <header>
+        <button v-if="user && role === 'admin'" type="button" class="nav-toggle"
+                @click="toggleDrawer" :aria-expanded="String(drawerOpen)" aria-label="打开导航菜单">☰</button>
         <span class="hmark"><i></i><i></i><i></i><i></i></span>
         <h1>{{ title }}</h1>
         <span class="workspacechip" v-if="workspace" :title="workspaceMeta || ('当前工作区：' + workspace)">
           <span class="ws-label">工作区</span>
           <b>{{ workspace }}</b>
-          <span class="ws-meta" v-if="workspaceMeta">{{ workspaceMeta }}</span>
         </span>
         <nav class="hnav" v-if="nav.length">
           <a v-for="l in nav" :key="l.href" class="hn" :class="{on: l.on}" :href="l.href">{{ l.text }}</a>

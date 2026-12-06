@@ -600,6 +600,216 @@ function updateRate(scope, id, patch, by) {
   return { rev, updatedAt, tier: t };
 }
 
+/** 原子地批量改多条费率 (一次 rev 递增、一次写盘、一条汇总变更记录) */
+function batchUpdateRates(scope, items, by) {
+  const cur = load(scope);
+  if (!cur.data) throw new Error('还没有数据, 先导入');
+  if (!Array.isArray(items) || !items.length) throw new Error('没有要保存的修改');
+  if (items.length > 500) throw new Error('单次批量保存最多 500 条');
+
+  const tiers = cur.data.tiers || [];
+  const byId = new Map();
+  for (let i = 0; i < tiers.length; i++) byId.set(tiers[i].id, tiers[i]);
+
+  // 第一阶段: 全量校验, 有任何非法输入都不落盘
+  const planned = [];
+  for (const raw of items) {
+    if (!raw || !raw.id) throw new Error('缺少费率档 id');
+    const t = byId.get(raw.id);
+    if (!t) throw new Error('找不到这条费率: ' + raw.id);
+    const patch = {};
+    if (raw.price != null) {
+      const p = Number(raw.price);
+      if (!isFinite(p) || p < 0) throw new Error(`${tierLabel(t)} 价格必须是 ≥0 的数字`);
+      if (p > 100000) throw new Error(`${tierLabel(t)} 价格太大了, 检查是否输错`);
+      const np = Math.round(p * 100) / 100;
+      if (Math.abs(np - (t.price || 0)) > 1e-9) patch.price = np;
+    }
+    if (raw.fee != null) {
+      const f = Number(raw.fee);
+      if (!isFinite(f) || f < 0) throw new Error(`${tierLabel(t)} 挂号费必须是 ≥0 的数字`);
+      if (f > 100000) throw new Error(`${tierLabel(t)} 挂号费太大了`);
+      const nf = Math.round(f * 100) / 100;
+      if (Math.abs(nf - (t.fee || 0)) > 1e-9) patch.fee = nf;
+    }
+    if (raw.nextkg != null && t.mode === 'firstnext') {
+      const nk = Number(raw.nextkg);
+      if (!isFinite(nk) || nk < 0) throw new Error(`${tierLabel(t)} 续重价必须是 ≥0 的数字`);
+      if (nk > 100000) throw new Error(`${tierLabel(t)} 续重价太大了`);
+      const nnk = Math.round(nk * 100) / 100;
+      if (Math.abs(nnk - (t.nextkg || 0)) > 1e-9) patch.nextkg = nnk;
+    }
+    if (Object.keys(patch).length) planned.push({ t, patch });
+  }
+  if (!planned.length) throw new Error('没有需要保存的价格变动');
+
+  // 第二阶段: 原子应用并更新锁
+  const locks = loadLocks(scope);
+  let locksDirty = false;
+  const changeItems = [];
+  const updated = [];
+  for (const { t, patch } of planned) {
+    const label = tierLabel(t);
+    if (patch.price !== undefined) {
+      changeItems.push({ t: 'price', id: t.id, label, field: 'price', fname: '运费', before: t.price || 0, after: patch.price });
+      t.price = patch.price;
+      if (locks[t.id]) { locks[t.id].price = patch.price; locksDirty = true; }
+    }
+    if (patch.fee !== undefined) {
+      changeItems.push({ t: 'price', id: t.id, label, field: 'fee', fname: '挂号费', before: t.fee || 0, after: patch.fee });
+      t.fee = patch.fee;
+      if (locks[t.id]) { locks[t.id].fee = patch.fee; locksDirty = true; }
+    }
+    if (patch.nextkg !== undefined) {
+      changeItems.push({ t: 'price', id: t.id, label, field: 'nextkg', fname: '续重价', before: t.nextkg || 0, after: patch.nextkg });
+      t.nextkg = patch.nextkg;
+      if (locks[t.id]) { locks[t.id].nextkg = patch.nextkg; locksDirty = true; }
+    }
+    updated.push(t);
+  }
+  if (locksDirty) saveLocks(scope, locks);
+
+  const rev = (cur.rev || 0) + 1;
+  const updatedAt = new Date().toISOString();
+  ensureDir(scopeDir(scope));
+  atomicWrite(ratesPath(scope), JSON.stringify({ rev, updatedAt, data: cur.data }));
+  appendChange(scope, {
+    at: updatedAt, rev, by: by || 'admin', kind: 'batch',
+    label: `批量编辑 ${updated.length} 条档位`,
+    changes: {
+      added: 0, removed: 0, changed: updated.length,
+      total: changeItems.length,
+      items: changeItems.slice(0, 200),
+      truncated: changeItems.length > 200,
+    },
+  });
+  return { rev, updatedAt, count: updated.length, updated };
+}
+
+/** 按筛选条件批量调价 (支持百分比或固定金额, 支持 dryRun 预览) */
+function bulkAdjustRates(scope, opts, by) {
+  const cur = load(scope);
+  if (!cur.data) throw new Error('还没有数据, 先导入');
+  const o = opts || {};
+  const field = ['price', 'fee', 'price_and_nextkg'].includes(o.field) ? o.field : 'price';
+  const mode = o.mode === 'fixed' ? 'fixed' : 'percent';
+  const val = Number(o.value);
+  if (!isFinite(val) || val === 0) throw new Error('调价幅度必须是非 0 数字');
+  if (mode === 'percent' && (val <= -95 || val > 500)) throw new Error('百分比调价范围需在 -95% ~ +500% 之间');
+  if (mode === 'fixed' && Math.abs(val) > 50000) throw new Error('固定金额调价幅度过大');
+  const skipLocked = o.skipLocked !== false;
+  const dryRun = o.dryRun === true;
+
+  const filter = o.filter || {};
+  const s = String(filter.sheet || '').toLowerCase();
+  const c = String(filter.country || '').toLowerCase();
+  const kw = String(filter.q || '').toLowerCase();
+  const at = String(filter.attr || '').toLowerCase();
+
+  const locks = loadLocks(scope);
+  const tiers = cur.data.tiers || [];
+  const matched = tiers.filter(t => {
+    if (s && !String(t.sheet).toLowerCase().includes(s)) return false;
+    if (c && !String(t.country).toLowerCase().includes(c)) return false;
+    if (at === '__general__') {
+      if (String(t.attr || '') !== '') return false;
+    } else if (at && String(t.attr || '').toLowerCase() !== at) {
+      return false;
+    }
+    if (kw) {
+      const blob = [t.sheet, t.country, t.zone, t.line, t.attr, t.mode].join(' ').toLowerCase();
+      if (!blob.includes(kw)) return false;
+    }
+    return true;
+  });
+
+  const calcNew = (oldVal) => {
+    const base = Number(oldVal) || 0;
+    const raw = mode === 'percent' ? base * (1 + val / 100) : base + val;
+    const clamped = Math.max(0, Math.round(raw * 100) / 100);
+    if (clamped > 100000) throw new Error('调价后超出上限 ¥100,000，请检查幅度');
+    return clamped;
+  };
+
+  let skippedLocked = 0;
+  const planned = [];
+  for (const t of matched) {
+    if (skipLocked && locks[t.id]) { skippedLocked++; continue; }
+    const patch = {};
+    if (field === 'price' || field === 'price_and_nextkg') {
+      const np = calcNew(t.price);
+      if (Math.abs(np - (t.price || 0)) > 1e-9) patch.price = np;
+    }
+    if (field === 'price_and_nextkg' && t.mode === 'firstnext' && t.nextkg != null) {
+      const nnk = calcNew(t.nextkg);
+      if (Math.abs(nnk - (t.nextkg || 0)) > 1e-9) patch.nextkg = nnk;
+    }
+    if (field === 'fee') {
+      const nf = calcNew(t.fee);
+      if (Math.abs(nf - (t.fee || 0)) > 1e-9) patch.fee = nf;
+    }
+    if (Object.keys(patch).length) planned.push({ t, patch });
+  }
+
+  if (dryRun) {
+    return {
+      matched: matched.length,
+      affected: planned.length,
+      skippedLocked,
+      preview: planned.slice(0, 6).map(({ t, patch }) => ({
+        id: t.id,
+        label: tierLabel(t),
+        oldPrice: t.price, newPrice: patch.price !== undefined ? patch.price : t.price,
+        oldFee: t.fee, newFee: patch.fee !== undefined ? patch.fee : t.fee,
+        oldNextkg: t.nextkg, newNextkg: patch.nextkg !== undefined ? patch.nextkg : t.nextkg,
+      })),
+    };
+  }
+
+  if (!planned.length) throw new Error('当前筛选条件下没有可调整的档位');
+
+  let locksDirty = false;
+  const changeItems = [];
+  for (const { t, patch } of planned) {
+    const label = tierLabel(t);
+    if (patch.price !== undefined) {
+      changeItems.push({ t: 'price', id: t.id, label, field: 'price', fname: '运费', before: t.price || 0, after: patch.price });
+      t.price = patch.price;
+      if (locks[t.id]) { locks[t.id].price = patch.price; locksDirty = true; }
+    }
+    if (patch.fee !== undefined) {
+      changeItems.push({ t: 'price', id: t.id, label, field: 'fee', fname: '挂号费', before: t.fee || 0, after: patch.fee });
+      t.fee = patch.fee;
+      if (locks[t.id]) { locks[t.id].fee = patch.fee; locksDirty = true; }
+    }
+    if (patch.nextkg !== undefined) {
+      changeItems.push({ t: 'price', id: t.id, label, field: 'nextkg', fname: '续重价', before: t.nextkg || 0, after: patch.nextkg });
+      t.nextkg = patch.nextkg;
+      if (locks[t.id]) { locks[t.id].nextkg = patch.nextkg; locksDirty = true; }
+    }
+  }
+  if (locksDirty) saveLocks(scope, locks);
+
+  const scopeParts = [filter.sheet, filter.country, filter.attr === '__general__' ? '通用' : filter.attr, filter.q].filter(Boolean);
+  const fieldCn = field === 'fee' ? '挂号费' : field === 'price_and_nextkg' ? '运费+续重价' : '运费';
+  const deltaCn = mode === 'percent' ? `${val > 0 ? '+' : ''}${val}%` : `${val > 0 ? '+' : ''}¥${val}`;
+  const rev = (cur.rev || 0) + 1;
+  const updatedAt = new Date().toISOString();
+  ensureDir(scopeDir(scope));
+  atomicWrite(ratesPath(scope), JSON.stringify({ rev, updatedAt, data: cur.data }));
+  appendChange(scope, {
+    at: updatedAt, rev, by: by || 'admin', kind: 'batch',
+    label: `批量调价 · ${fieldCn} ${deltaCn}` + (scopeParts.length ? ` (${scopeParts.join(' / ')})` : ' (全部)') + ` · ${planned.length} 档`,
+    changes: {
+      added: 0, removed: 0, changed: planned.length,
+      total: changeItems.length,
+      items: changeItems.slice(0, 200),
+      truncated: changeItems.length > 200,
+    },
+  });
+  return { rev, updatedAt, matched: matched.length, affected: planned.length, skippedLocked };
+}
+
 /**
  * 新增一条费率档 (手工加渠道 / 补漏档位)。
  * sheet/country 必填, price 必填, 其余有默认值。
@@ -1140,7 +1350,7 @@ module.exports = {
   normalizeData, diffTiers, changeSummary, tierLabel,
   divKey, divKeyOfTier, divInfo, buildRuleMap, listDivs, setDiv,
   divsPath, loadDivs, saveDivs, applyDivOverrides, divLabel, divSrcName, loadView,
-  load, loadMeta, saveAll, updateRate, addRate, ensureIds, appendChange, queryChanges, readChanges, countChanges,
+  load, loadMeta, saveAll, updateRate, batchUpdateRates, bulkAdjustRates, addRate, ensureIds, appendChange, queryChanges, readChanges, countChanges,
   setLock, loadLocks, saveLocks, applyLocks, previewLocks,
   getToken, checkToken, atomicWrite,
   DATA_DIR, USERS_DIR, TOKEN_FILE, DEFAULT_SCOPE,
