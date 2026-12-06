@@ -480,6 +480,7 @@ createApp({
       const typing = tag === 'input' || tag === 'textarea' || tag === 'select'
         || (e.target && e.target.isContentEditable);
       if (e.key === 'Escape') {
+        if (A.hasConfirmOpen && A.hasConfirmOpen()) return;
         if (resetTarget.value) resetTarget.value = null;
         else if (createdAccount.value) createdAccount.value = null;
         else if (selectedUser.value) selectedUser.value = null;

@@ -215,26 +215,40 @@ function ensureDir(dir) {
   try { fs.chmodSync(d, 0o700); } catch (e) { /* Windows 忽略 */ }
 }
 
-/** 用户名 -> 安全的目录名 */
+/** 用户名 -> 安全的目录名 (禁止 . / .. 等路径穿越) */
 function sanitizeScope(scope) {
   const s = String(scope || '').trim();
-  return /^[A-Za-z0-9_.\-]{2,32}$/.test(s) ? s : DEFAULT_SCOPE;
+  return /^[A-Za-z0-9][A-Za-z0-9_.\-]{1,31}$/.test(s) && !s.includes('..') ? s : DEFAULT_SCOPE;
 }
 
-function scopeDir(scope) { return path.join(USERS_DIR, sanitizeScope(scope)); }
+function scopeDir(scope) {
+  const safe = sanitizeScope(scope);
+  const resolved = path.resolve(USERS_DIR, safe);
+  const rel = path.relative(path.resolve(USERS_DIR), resolved);
+  if (!rel || rel === '.' || rel.startsWith('..') || path.isAbsolute(rel) || rel.includes(path.sep)) {
+    throw new Error('非法的数据目录 scope: ' + scope);
+  }
+  return resolved;
+}
 function ratesPath(scope) { return path.join(scopeDir(scope), 'rates.json'); }
 function locksPath(scope) { return path.join(scopeDir(scope), 'locks.json'); }
 function changelogPath(scope) { return path.join(scopeDir(scope), 'changelog.jsonl'); }
 /** 人工改过的体积重除数 (独立存, 整表导入不会冲掉) */
 function divsPath(scope) { return path.join(scopeDir(scope), 'divs.json'); }
 
-/** 原子写: 先写唯一临时文件再 rename, 避免跨进程 .tmp 冲突 */
+/** 原子写: 先写唯一临时文件再 rename, 失败时清理 .tmp 避免残留 */
 function atomicWrite(file, text) {
   ensureDir(path.dirname(file));
   const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
-  fs.writeFileSync(tmp, text, { encoding: 'utf8', mode: 0o600 });
-  try { fs.chmodSync(tmp, 0o600); } catch (e) { /* Windows 忽略 */ }
-  fs.renameSync(tmp, file);
+  try {
+    fs.writeFileSync(tmp, text, { encoding: 'utf8', mode: 0o600 });
+    try { fs.chmodSync(tmp, 0o600); } catch (e) { /* Windows 忽略 */ }
+    fs.renameSync(tmp, file);
+    try { fs.chmodSync(file, 0o600); } catch (e) { /* Windows 忽略 */ }
+  } catch (e) {
+    try { fs.unlinkSync(tmp); } catch (e2) { /* ignore */ }
+    throw e;
+  }
 }
 
 const metaCache = new Map(); // ratesPath -> { mtimeMs, size, rev, updatedAt, hasData, tiers }
@@ -268,13 +282,15 @@ function loadMeta(scope) {
  * 旧版是全局一份 (data/rates.json 等), 现在按用户分开。
  * 首次启动把旧文件挪到 admin 的目录里。只做一次, 幂等。
  */
-function migrateLegacy() {
+function migrateLegacy(targetScope) {
   ensureDir(DATA_DIR);
   ensureDir(USERS_DIR);
+  const scope = targetScope || process.env.QUOTE_ADMIN_USERNAME || DEFAULT_SCOPE;
   const pairs = [
-    [path.join(DATA_DIR, 'rates.json'), ratesPath(DEFAULT_SCOPE)],
-    [path.join(DATA_DIR, 'locks.json'), locksPath(DEFAULT_SCOPE)],
-    [path.join(DATA_DIR, 'changelog.jsonl'), changelogPath(DEFAULT_SCOPE)],
+    [path.join(DATA_DIR, 'rates.json'), ratesPath(scope)],
+    [path.join(DATA_DIR, 'locks.json'), locksPath(scope)],
+    [path.join(DATA_DIR, 'divs.json'), divsPath(scope)],
+    [path.join(DATA_DIR, 'changelog.jsonl'), changelogPath(scope)],
   ];
   for (const [from, to] of pairs) {
     if (fs.existsSync(from) && !fs.existsSync(to)) {
@@ -417,6 +433,7 @@ function setLock(scope, id, locked, by) {
   if (locked) {
     locks[id] = {
       price: tier.price, fee: tier.fee,
+      ...(tier.mode === 'firstnext' ? { nextkg: tier.nextkg } : {}),
       sheet: tier.sheet, country: tier.country, zone: tier.zone,
       line: tier.line, attr: tier.attr || '',
       mode: tier.mode, lo: tier.lo, hi: tier.hi,
@@ -426,28 +443,36 @@ function setLock(scope, id, locked, by) {
     delete locks[id];
   }
   saveLocks(scope, locks);
-  // 同步写回数据文件, 保持 rates.json 里的标记和 locks.json 一致
+  // 同步写回数据文件并递增 rev, 防止待确认的导入预览基于过期锁定状态提交
   if (locked) tier.locked = true; else delete tier.locked;
+  const rev = (cur.rev || 0) + 1;
+  const updatedAt = new Date().toISOString();
   try {
     const next = Object.assign({}, cur, {
+      rev,
       data: cur.data,
-      updatedAt: new Date().toISOString(),
+      updatedAt,
     });
     atomicWrite(ratesPath(scope), JSON.stringify(next, null, 1));
+    metaCache.delete(ratesPath(scope));
   } catch (e) {
     console.error('[db] 同步 locked 标记失败:', e.message);
   }
   appendChange(scope, {
-    at: new Date().toISOString(), rev: cur.rev, by: by || 'admin',
+    at: updatedAt, rev, by: by || 'admin',
     kind: locked ? 'lock' : 'unlock', id,
     label: [tier.sheet, tier.country, tier.zone, tier.line, tier.attr || '通用',
             tier.mode, `${tier.lo}-${tier.hi}kg`].filter(x => x && x !== '-').join(' / '),
-    before: null, after: locked ? { price: tier.price, fee: tier.fee } : null,
+    before: null,
+    after: locked
+      ? Object.assign({ price: tier.price, fee: tier.fee },
+          tier.mode === 'firstnext' ? { nextkg: tier.nextkg } : {})
+      : null,
   });
-  return { locked: !!locked, count: Object.keys(locks).length };
+  return { locked: !!locked, rev, count: Object.keys(locks).length };
 }
 
-/** 整表保存时, 把锁定的档位还原成锁定时的价格 */
+/** 整表保存时, 把锁定的档位还原成锁定时的价格 (含 firstnext 续重价) */
 function applyLocks(scope, data) {
   const locks = loadLocks(scope);
   const ids = Object.keys(locks);
@@ -458,9 +483,11 @@ function applyLocks(scope, data) {
     const t = (data.tiers || []).find(x => x.id === id);
     if (!t) { missing.push(id); continue; }
     const l = locks[id];
-    if (t.price !== l.price || t.fee !== l.fee) preserved++;
+    const nextDiff = t.mode === 'firstnext' && l.nextkg !== undefined && t.nextkg !== l.nextkg;
+    if (t.price !== l.price || t.fee !== l.fee || nextDiff) preserved++;
     t.price = l.price;
     t.fee = l.fee;
+    if (t.mode === 'firstnext' && l.nextkg !== undefined) t.nextkg = l.nextkg;
     t.locked = true;
   }
   // 没锁的档位清掉标记
@@ -483,6 +510,7 @@ function previewLocks(scope, data) {
     if (l) {
       copy.price = l.price;
       copy.fee = l.fee;
+      if (copy.mode === 'firstnext' && l.nextkg !== undefined) copy.nextkg = l.nextkg;
       copy.locked = true;
     } else {
       delete copy.locked;
@@ -522,7 +550,8 @@ function updateRate(scope, id, patch, by) {
   const idx = tiers.findIndex(t => t.id === id);
   if (idx < 0) throw new Error('找不到这条费率: ' + id);
 
-  const before = { price: tiers[idx].price, fee: tiers[idx].fee };
+  const before = Object.assign({ price: tiers[idx].price, fee: tiers[idx].fee },
+    tiers[idx].mode === 'firstnext' ? { nextkg: tiers[idx].nextkg } : {});
   const after = {};
   if (patch.price != null) {
     const p = Number(patch.price);
@@ -537,6 +566,13 @@ function updateRate(scope, id, patch, by) {
     tiers[idx].fee = Math.round(f * 100) / 100;
     after.fee = tiers[idx].fee;
   }
+  if (patch.nextkg != null && tiers[idx].mode === 'firstnext') {
+    const nk = Number(patch.nextkg);
+    if (!isFinite(nk) || nk < 0) throw new Error('续重价必须是 ≥0 的数字');
+    if (nk > 100000) throw new Error('续重价太大了, 检查是否输错');
+    tiers[idx].nextkg = Math.round(nk * 100) / 100;
+    after.nextkg = tiers[idx].nextkg;
+  }
   if (!Object.keys(after).length) throw new Error('没有要改的字段');
 
   // 已锁定的档位, 改价时同步更新锁里的值 (否则下次推送会被旧锁定值覆盖)
@@ -544,6 +580,7 @@ function updateRate(scope, id, patch, by) {
   if (locks[id]) {
     if (after.price !== undefined) locks[id].price = after.price;
     if (after.fee !== undefined) locks[id].fee = after.fee;
+    if (after.nextkg !== undefined) locks[id].nextkg = after.nextkg;
     saveLocks(scope, locks);
   }
 
@@ -987,7 +1024,8 @@ function appendChange(scope, entry) {
   } catch (e) {
     console.error('[db] 改动日志轮转失败:', e.message);
   }
-  fs.appendFileSync(CHANGELOG, JSON.stringify(entry) + '\n', 'utf8');
+  fs.appendFileSync(CHANGELOG, JSON.stringify(entry) + '\n', { encoding: 'utf8', mode: 0o600 });
+  try { fs.chmodSync(CHANGELOG, 0o600); } catch (e) { /* Windows 忽略 */ }
 }
 
 function loadChangeEntries(scope) {
@@ -1006,8 +1044,7 @@ function loadChangeEntries(scope) {
   return all;
 }
 
-function readChanges(scope, limit, offset, filter) {
-  const all = loadChangeEntries(scope);
+function filterChangeEntries(all, filter) {
   let list = all;
   if (filter && filter.kind) list = list.filter(c => c.kind === filter.kind);
   if (filter && filter.q) {
@@ -1019,30 +1056,40 @@ function readChanges(scope, limit, offset, filter) {
     const since = Date.parse(filter.since);
     if (isFinite(since)) list = list.filter(c => Date.parse(c.at || 0) >= since);
   }
+  return list;
+}
+
+/** 单次读取并过滤改动日志，同时返回当前页和总数，避免一次请求双倍解析 16MB 日志。 */
+function queryChanges(scope, limit, offset, filter) {
+  const filtered = filterChangeEntries(loadChangeEntries(scope), filter);
   const off = Number(offset) || 0;
-  return list.slice(off, off + limit);
+  return {
+    changes: filtered.slice(off, off + limit),
+    total: filtered.length,
+  };
+}
+
+function readChanges(scope, limit, offset, filter) {
+  return queryChanges(scope, limit, offset, filter).changes;
 }
 
 function countChanges(scope, filter) {
-  const all = loadChangeEntries(scope);
-  let n = 0;
-  for (const c of all) {
-    if (filter && filter.kind && c.kind !== filter.kind) continue;
-    if (filter && filter.q && JSON.stringify(c).toLowerCase().indexOf(String(filter.q).toLowerCase()) < 0) continue;
-    if (filter && filter.since) {
-      const since = Date.parse(filter.since);
-      if (isFinite(since) && Date.parse(c.at || 0) < since) continue;
-    }
-    n++;
-  }
-  return n;
+  return filterChangeEntries(loadChangeEntries(scope), filter).length;
 }
 
-/** 管理令牌: 首次启动生成, 之后从文件读 */
+let tokenCache = null; // { mtimeMs, size, ino, value }
+const TOKEN_RE = /^[A-Za-z0-9_-]{24,128}$/;
+
+/** 管理令牌: 首次启动生成, 之后从文件读 (带 stat 缓存) */
 function getToken() {
   ensureDir();
   const envToken = String(process.env.QUOTE_TOKEN || '').trim();
   if (envToken) {
+    if (!TOKEN_RE.test(envToken)) {
+      const e = new Error('环境变量 QUOTE_TOKEN 格式不合法（仅允许 24-128 位字母数字下划线横线）');
+      e.code = 'ADMIN_TOKEN_INVALID';
+      throw e;
+    }
     let current = '';
     try { current = fs.readFileSync(TOKEN_FILE, 'utf8').trim(); }
     catch (e) { /* 文件不存在 */ }
@@ -1050,20 +1097,33 @@ function getToken() {
       atomicWrite(TOKEN_FILE, envToken);
       try { fs.chmodSync(TOKEN_FILE, 0o600); } catch (e) { /* Windows 忽略 */ }
     }
+    try {
+      const st = fs.statSync(TOKEN_FILE);
+      tokenCache = { mtimeMs: st.mtimeMs, size: st.size, ino: st.ino, value: envToken };
+    } catch (e) { tokenCache = null; }
     return envToken;
   }
   if (fs.existsSync(TOKEN_FILE)) {
+    const st = fs.statSync(TOKEN_FILE);
+    if (tokenCache && tokenCache.mtimeMs === st.mtimeMs
+        && tokenCache.size === st.size && tokenCache.ino === st.ino) {
+      return tokenCache.value;
+    }
     const token = fs.readFileSync(TOKEN_FILE, 'utf8').trim();
-    if (!/^[A-Za-z0-9_-]{24,128}$/.test(token)) {
+    if (!TOKEN_RE.test(token)) {
+      tokenCache = null;
       const e = new Error('管理令牌文件损坏，请从备份恢复 admin.token');
       e.code = 'ADMIN_TOKEN_CORRUPT';
       throw e;
     }
+    tokenCache = { mtimeMs: st.mtimeMs, size: st.size, ino: st.ino, value: token };
     return token;
   }
   const t = crypto.randomBytes(24).toString('hex');
   atomicWrite(TOKEN_FILE, t);
   try { fs.chmodSync(TOKEN_FILE, 0o600); } catch (e) { /* Windows 忽略 */ }
+  const st = fs.statSync(TOKEN_FILE);
+  tokenCache = { mtimeMs: st.mtimeMs, size: st.size, ino: st.ino, value: t };
   return t;
 }
 
@@ -1080,7 +1140,7 @@ module.exports = {
   normalizeData, diffTiers, changeSummary, tierLabel,
   divKey, divKeyOfTier, divInfo, buildRuleMap, listDivs, setDiv,
   divsPath, loadDivs, saveDivs, applyDivOverrides, divLabel, divSrcName, loadView,
-  load, loadMeta, saveAll, updateRate, addRate, ensureIds, appendChange, readChanges, countChanges,
+  load, loadMeta, saveAll, updateRate, addRate, ensureIds, appendChange, queryChanges, readChanges, countChanges,
   setLock, loadLocks, saveLocks, applyLocks, previewLocks,
   getToken, checkToken, atomicWrite,
   DATA_DIR, USERS_DIR, TOKEN_FILE, DEFAULT_SCOPE,

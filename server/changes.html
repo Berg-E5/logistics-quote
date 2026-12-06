@@ -131,7 +131,8 @@ createApp({
       const b = c.before || {}, a = c.after || {};
       let maxPct = 0;
       const delta = (bv, av) => {
-        if (bv === undefined || av === undefined) return '<span class="muted">–</span>';
+        if (av === undefined || av === null) return '<span class="muted">–</span>';
+        if (bv === undefined || bv === null) return '<span>' + money(av) + '</span>';
         if (Number(bv) === Number(av)) return '<span>' + money(av) + '</span>';
         const pct = bv ? (av - bv) / bv * 100 : 0;
         if (Math.abs(pct) > Math.abs(maxPct)) maxPct = pct;
@@ -216,6 +217,7 @@ createApp({
 
     async function load() {
       loading.value = true;
+      openIdx.value = -1;
       try {
         const p = new URLSearchParams();
         p.set('limit', String(size.value));
@@ -265,8 +267,17 @@ createApp({
     async function logout() {
       try { await A.api('/api/logout', { method: 'POST' }); } catch (e) { /* ignore */ }
       resetAuth();
+      version.value = '';
       rows.value = [];
+      recent.value = [];
       total.value = 0;
+      kind.value = '';
+      q.value = '';
+      rang.value = '';
+      openIdx.value = -1;
+      loadErr.value = '';
+      showPwd.value = false;
+      location.href = '/';
     }
 
     // 筛选变化 -> 回第 1 页重查 (搜索防抖 220ms)
@@ -277,10 +288,10 @@ createApp({
     });
     /** 当前筛选下各类改动的条数 (只统计当前页, 够用) */
     function kindCount(k) {
-      if (k === 'update') return rows.value.filter(r => (r.kind || '').includes('update')).length;
-      if (k === 'add') return rows.value.filter(r => (r.kind || '').includes('add')).length;
-      if (k === 'import') return rows.value.filter(r => (r.kind || '').includes('import')).length;
-      if (k === 'lock') return rows.value.filter(r => (r.kind || '').includes('lock')).length;
+      if (k === 'update') return rows.value.filter(r => r.kind === 'update').length;
+      if (k === 'add') return rows.value.filter(r => r.kind === 'add').length;
+      if (k === 'import') return rows.value.filter(r => r.kind === 'import').length;
+      if (k === 'lock') return rows.value.filter(r => r.kind === 'lock').length;
       return 0;
     }
 

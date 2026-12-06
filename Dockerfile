@@ -4,10 +4,11 @@
 #  构建:
 #    docker build -t quote:latest .
 #
-#  运行 (数据挂到宿主机, 换镜像不动数据):
+#  运行 (数据挂到宿主机, 换镜像不动数据; 仅绑定 127.0.0.1 供宿主机 nginx 反代时开启 QUOTE_TRUST_PROXY=1):
 #    docker run -d --name quote \
 #      -p 127.0.0.1:8792:8792 \
 #      -v /var/lib/quote/data:/app/data \
+#      -e QUOTE_TRUST_PROXY=1 \
 #      -e ADMIN_PASSWORD='你的密码' \
 #      quote:latest
 #

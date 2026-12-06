@@ -217,8 +217,20 @@
     confirmState.value = null;
     if (current) current.resolve(value);
   }
+  function hasConfirmOpen() {
+    return !!confirmState.value;
+  }
   const DialogHost = {
     setup() {
+      function onKey(e) {
+        if (e.key === 'Escape' && confirmState.value) {
+          e.preventDefault();
+          e.stopPropagation();
+          settleConfirm(false);
+        }
+      }
+      onMounted(() => document.addEventListener('keydown', onKey, true));
+      onUnmounted(() => document.removeEventListener('keydown', onKey, true));
       return { toastItems, confirmState, settleConfirm };
     },
     template: `
@@ -249,10 +261,12 @@
   const AppSidebar = {
     props: {
       user: { type: String, default: '' },
+      role: { type: String, default: 'admin' },
       system: { type: Boolean, default: false },
       workspace: { type: String, default: '' },
     },
     setup(props) {
+      const visible = computed(() => !!(props.user && props.role === 'admin'));
       const links = computed(() => {
         const list = [
           { href: '/admin/overview', text: '工作区总览', sym: '◇' },
@@ -269,9 +283,9 @@
       });
       const here = ref('');
       function syncShell() {
-        document.body.classList.toggle('admin-shell', !!props.user);
+        document.body.classList.toggle('admin-shell', visible.value);
       }
-      watch(() => props.user, syncShell);
+      watch(visible, syncShell);
       onMounted(() => {
         syncShell();
         here.value = location.pathname.replace(/\/$/, '');
@@ -279,10 +293,10 @@
       onUnmounted(() => {
         document.body.classList.remove('admin-shell');
       });
-      return { links, here };
+      return { visible, links, here };
     },
     template: `
-      <aside class="appsidebar" v-if="user">
+      <aside class="appsidebar" v-if="visible">
         <a class="sb-brand" href="/admin/overview" aria-label="物流报价工作台">
           <span class="sb-logo"><i></i><i></i><i></i><i></i></span>
           <span><b>物流报价</b><small>MANAGEMENT CONSOLE</small></span>
@@ -417,8 +431,8 @@
             <a class="dd-item" href="/admin/workspaces" v-if="role === 'admin' && system"><span>管理员与工作区</span></a>
             <a class="dd-item" href="/admin/security" v-if="role === 'admin' && system"><span>登录与安全</span></a>
             <div class="dd-sep"></div>
-            <button class="dd-item" @click="emit('password')"><span>修改密码</span></button>
-            <button class="dd-item danger" @click="emit('logout')"><span>退出登录</span></button>
+            <button class="dd-item" @click="open = false; emit('password')"><span>修改密码</span></button>
+            <button class="dd-item danger" @click="open = false; emit('logout')"><span>退出登录</span></button>
           </div>
         </span>
       </header>
@@ -538,7 +552,11 @@
         if (props.required) return;
         err.value = ''; ok.value = ''; emit('close');
       }
-      return { oldPw, newPw, newPw2, err, ok, busy, submit, close };
+      async function forceLogout() {
+        try { await api('/api/logout', { method: 'POST' }); } catch (e) { /* ignore */ }
+        location.href = '/';
+      }
+      return { oldPw, newPw, newPw2, err, ok, busy, submit, close, forceLogout };
     },
     template: `
       <div class="modal" v-if="show" @click.self="close">
@@ -554,6 +572,7 @@
           <div style="color:var(--good);font-size:12.5px;min-height:18px">{{ ok }}</div>
           <div class="row">
             <button v-if="!required" @click="close">取消</button>
+            <button v-if="required" @click="forceLogout">退出登录</button>
             <button class="primary" :disabled="busy" @click="submit">保存</button>
           </div>
         </div>
@@ -563,6 +582,7 @@
 
   /* --------------------------------------------------------------- 导出 */
   global.QuoteAdmin = {
+    hasConfirmOpen,
     api, esc, fmtTime, fmtMoney, fmtTimeAgo, usePaging, useAuth, notify, confirmAction,
     DialogHost,
     AppSidebar, AppHeader, LoginGate, Pager, PasswordModal,

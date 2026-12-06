@@ -148,17 +148,36 @@ test('安全响应头和跨站写入拦截生效', async t => {
   // 即使 public/data_v2.js 意外存在于磁盘，/%2fdata_v2.js 与 //data_v2.js 也绝不能绕过鉴权泄露
   const roguePublicData = path.join(root, 'public', 'data_v2.js');
   const hadRogue = fs.existsSync(roguePublicData);
-  if (!hadRogue) fs.writeFileSync(roguePublicData, 'window.DATA = { secret: "LEAK" };\n', 'utf8');
-  t.after(() => {
+  try {
+    if (!hadRogue) fs.writeFileSync(roguePublicData, 'window.DATA = { secret: "LEAK" };\n', 'utf8');
+    for (const probe of ['/%2fdata_v2.js', '//data_v2.js', '/data_v2.js']) {
+      const res = await fetch(base + probe);
+      const txt = await res.text();
+      assert.equal(txt.includes('LEAK'), false, `${probe} 不应泄露 public/data_v2.js`);
+      assert.equal(res.headers.get('cross-origin-resource-policy'), 'same-origin');
+    }
+  } finally {
     if (!hadRogue && fs.existsSync(roguePublicData)) fs.rmSync(roguePublicData, { force: true });
-  });
-  for (const probe of ['/%2fdata_v2.js', '//data_v2.js', '/data_v2.js']) {
-    const res = await fetch(base + probe);
-    const txt = await res.text();
-    assert.equal(txt.includes('LEAK'), false, `${probe} 不应泄露 public/data_v2.js`);
   }
 
-  // 登录后的空数据账号请求 /data_v2.js 必须得到空壳，不能穿透到静态文件
+  // /admin/%2e%2e/index.html 规范化后不属于 /admin*，不得拿到 unsafe-eval CSP
+  const travCsp = await fetch(base + '/admin/%2e%2e/index.html');
+  assert.doesNotMatch(travCsp.headers.get('content-security-policy') || '', /unsafe-eval/);
+
+  // 未登录访问未知 /api/* 返回 JSON 401，非 GET/HEAD 访问静态页返回 405，JSON null 返回 400 而非 500
+  const unauthUnknownApi = await fetch(base + '/api/not-a-real-endpoint');
+  assert.equal(unauthUnknownApi.status, 401);
+  assert.match(unauthUnknownApi.headers.get('content-type') || '', /application\/json/);
+  const badMethod = await fetch(base + '/', { method: 'POST' });
+  assert.equal(badMethod.status, 405);
+  const nullLogin = await fetch(base + '/api/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: 'null',
+  });
+  assert.equal(nullLogin.status, 400);
+
+  // 登录后的空数据账号请求 /data_v2.js 必须得到空壳；跨子域 Sec-Fetch-Site: same-site 亦必须返回空壳
   const loginRes = await fetch(base + '/api/login', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -166,10 +185,28 @@ test('安全响应头和跨站写入拦截生效', async t => {
   });
   assert.equal(loginRes.status, 200);
   const cookie = (loginRes.headers.getSetCookie?.()[0] || loginRes.headers.get('set-cookie')).split(';')[0];
+  const unknownApi = await fetch(base + '/api/not-a-real-endpoint', { headers: { Cookie: cookie } });
+  assert.equal(unknownApi.status, 404);
+  assert.match(unknownApi.headers.get('content-type') || '', /application\/json/);
   const emptyTenantDataJs = await fetch(base + '/data_v2.js', { headers: { Cookie: cookie } });
   const emptyTxt = await emptyTenantDataJs.text();
   assert.equal(emptyTenantDataJs.status, 200);
   assert.equal(emptyTxt.trim(), 'window.DATA = null;');
+  assert.equal(emptyTenantDataJs.headers.get('cross-origin-resource-policy'), 'same-origin');
+
+  // 禁止创建 ".." 或含 ".." 的用户名 (P0 路径穿越防护)
+  const dotDotRes = await fetch(base + '/api/users', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: cookie },
+    body: JSON.stringify({ username: '..', password: 'Password123', role: 'user' }),
+  });
+  assert.equal(dotDotRes.status, 400);
+  const badZipRes = await fetch(base + '/api/import-file', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: cookie },
+    body: JSON.stringify({ filename: 'bad.xlsx', data: Buffer.from('NOT-A-ZIP').toString('base64') }),
+  });
+  assert.equal(badZipRes.status, 400);
 
   const blocked = await fetch(base + '/api/login', {
     method: 'POST',
@@ -248,4 +285,123 @@ test('导入预览和后台日志采用安全默认值', () => {
   assert.match(server, /QUOTE_IMPORT_PREVIEW_MINUTES \|\| '30'/);
   assert.match(server, /expirePreviewIfNeeded/);
   assert.doesNotMatch(admin, /v-html="(?:welLog|impLog)"/);
+});
+
+test('登录限流、XFF 伪造防护、系统管理员接口权限与 firstnext 锁定保留', async t => {
+  const dataDir = tempDir('quote-ratelimit-');
+  const port = await freePort();
+  const child = spawn(process.execPath, [serverEntry], {
+    cwd: root,
+    env: {
+      ...process.env,
+      HOST: '127.0.0.1',
+      PORT: String(port),
+      QUOTE_DATA_DIR: dataDir,
+      QUOTE_FX_OFF: '1',
+      QUOTE_TRUST_PROXY: '0',
+      QUOTE_SUPPRESS_ADMIN_PASSWORD_LOG: '1',
+      ADMIN_PASSWORD: 'SysAdminPass123',
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+    windowsHide: true,
+  });
+  t.after(() => {
+    if (child.exitCode == null) child.kill('SIGKILL');
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  });
+  const base = `http://127.0.0.1:${port}`;
+  await waitForServer(base + '/api/version', child);
+
+  // 总管理员登录后创建普通租户管理员
+  const sysLogin = await fetch(base + '/api/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: 'admin', password: 'SysAdminPass123' }),
+  });
+  assert.equal(sysLogin.status, 200);
+  const sysCookie = (sysLogin.headers.getSetCookie?.()[0] || sysLogin.headers.get('set-cookie')).split(';')[0];
+
+  const createTenant = await fetch(base + '/api/users', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: sysCookie },
+    body: JSON.stringify({ username: 'tenant1', password: 'TenantPass123', role: 'admin' }),
+  });
+  assert.equal(createTenant.status, 200);
+
+  const tenantLogin = await fetch(base + '/api/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: 'tenant1', password: 'TenantPass123' }),
+  });
+  assert.equal(tenantLogin.status, 200);
+  const tenantCookie = (tenantLogin.headers.getSetCookie?.()[0] || tenantLogin.headers.get('set-cookie')).split(';')[0];
+
+  // 租户管理员访问系统管理员专属接口必须返回 403
+  for (const ep of ['/api/rate-locks', '/api/security-audit', '/api/token-check']) {
+    const r = await fetch(base + ep, { headers: { Cookie: tenantCookie } });
+    assert.equal(r.status, 403, `tenant1 访问 ${ep} 应返回 403`);
+  }
+
+  // 验证 firstnext 锁定会递增 rev 并在整表导入时保留 nextkg
+  const imp1 = await fetch(base + '/api/import', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: tenantCookie },
+    body: JSON.stringify({
+      data: {
+        tiers: [{
+          sheet: '美森', country: '美国', zone: '-', line: '-', attr: '普货',
+          mode: 'firstnext', lo: 0, hi: 20, price: 80, fee: 10, nextkg: 25, first_kg: 1, next_kg: 1,
+        }],
+      },
+    }),
+  });
+  assert.equal(imp1.status, 200);
+  const rates1 = await (await fetch(base + '/api/rates', { headers: { Cookie: tenantCookie } })).json();
+  const tid = rates1.rows[0].id;
+  const revBeforeLock = rates1.rev;
+  const lockRes = await (await fetch(base + `/api/rates/${encodeURIComponent(tid)}/lock`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json', Cookie: tenantCookie },
+    body: JSON.stringify({ locked: true }),
+  })).json();
+  assert.equal(lockRes.rev, revBeforeLock + 1);
+  // 再次导入把 nextkg 改成 99，锁定必须保留原 25
+  await fetch(base + '/api/import', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: tenantCookie },
+    body: JSON.stringify({
+      data: {
+        tiers: [{
+          sheet: '美森', country: '美国', zone: '-', line: '-', attr: '普货',
+          mode: 'firstnext', lo: 0, hi: 20, price: 120, fee: 30, nextkg: 99, first_kg: 1, next_kg: 1,
+        }],
+      },
+    }),
+  });
+  const rates2 = await (await fetch(base + '/api/rates', { headers: { Cookie: tenantCookie } })).json();
+  assert.equal(rates2.rows[0].price, 80);
+  assert.equal(rates2.rows[0].nextkg, 25);
+
+  // QUOTE_TRUST_PROXY=0 时伪造不同 X-Forwarded-For 不能绕过 8 次失败锁 IP
+  for (let i = 0; i < 8; i++) {
+    const fail = await fetch(base + '/api/login', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Forwarded-For': `203.0.113.${i + 1}`,
+      },
+      body: JSON.stringify({ username: 'tenant1', password: 'WrongPassword!' }),
+    });
+    assert.equal(fail.status, 401);
+  }
+  const locked = await fetch(base + '/api/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '203.0.113.99' },
+    body: JSON.stringify({ username: 'tenant1', password: 'TenantPass123' }),
+  });
+  assert.equal(locked.status, 429);
+
+  // 总管理员可以查到锁定并解封
+  const locksList = await (await fetch(base + '/api/rate-locks', { headers: { Cookie: sysCookie } })).json();
+  assert.ok(locksList.locks.length >= 1);
 });

@@ -54,18 +54,20 @@ function round2(x) { return Math.round(x * 100) / 100; }
 
 /**
  * 尺寸条件判定 (来自《物流定价计算器》E 列公式解析出的 dims)。
- * var: E=长 F=宽 G=高 sum=三边和 girth=围长(长+(宽+高)*2)
+ * var: E=最长边 F=次长边 G=最短边 sum=三边和 girth=围长(最长+(次长+最短)*2)
+ * 与 checkRateLimit / condHit 一致，先将三边降序排列，避免用户输入顺序不同误判超限。
  */
 function checkDims(dims, L, W, H) {
   if (!dims || !dims.length) return { ok: true, over: null };
+  const [d1, d2, d3] = [L, W, H].slice().sort((a, b) => b - a);
   for (const d of dims) {
     let actual;
     switch (d.var) {
-      case 'E': actual = L; break;
-      case 'F': actual = W; break;
-      case 'G': actual = H; break;
-      case 'sum': actual = L + W + H; break;
-      case 'girth': actual = L + (W + H) * 2; break;
+      case 'E': actual = d1; break;
+      case 'F': actual = d2; break;
+      case 'G': actual = d3; break;
+      case 'sum': actual = d1 + d2 + d3; break;
+      case 'girth': actual = d1 + (d2 + d3) * 2; break;
       case 'volMax':
         // 体积重上限: 体积 ÷ 专属除数 不能超过阈值 (如 YDH 英国 体积/8000 <= 5kg)
         actual = volumetricWeight(L, W, H, d.div || 8000);
@@ -90,19 +92,23 @@ function checkWeight(minKg, maxKg, kg) {
   return { ok: true };
 }
 
-/** 超尺寸加收: 超过 dims 阈值但未超 hard limit 时加收 */
+/** 超尺寸加收: 超过 dims 阈值但未超 hard limit 时加收 (三边降序逐边比对) */
 function oversizeFee(rule, L, W, H) {
   if (!rule || !rule.oversizeFee) return 0;
   const o = rule.oversizeFee;
-  if (L > o.l || W > o.w || H > o.h) return o.fee;
+  const [d1, d2, d3] = [L, W, H].slice().sort((a, b) => b - a);
+  const [l1, l2, l3] = [o.l, o.w, o.h].slice().sort((a, b) => b - a);
+  if (d1 > l1 || d2 > l2 || d3 > l3) return o.fee;
   return 0;
 }
 
-/** 超过 hard limit 完全不能发 */
+/** 超过 hard limit 完全不能发 (三边降序逐边比对) */
 function overLimit(rule, L, W, H) {
   if (!rule || !rule.overLimit) return false;
   const o = rule.overLimit;
-  return L > o.l || W > o.w || H > o.h;
+  const [d1, d2, d3] = [L, W, H].slice().sort((a, b) => b - a);
+  const [l1, l2, l3] = [o.l, o.w, o.h].slice().sort((a, b) => b - a);
+  return d1 > l1 || d2 > l2 || d3 > l3;
 }
 
 /** 按重量段取挂号费 (原表专线按段收不同挂号费) */
@@ -119,23 +125,26 @@ function checkRateLimit(lim, kg, L, W, H, div, volKg) {
   const girth2 = d1 + 2 * (d2 + d3);      // 长 + 2*(次长+最短)  (与上式同值)
   const sum3 = d1 + d2 + d3;
   const vol = (L * W * H) / 1000000;      // m³
+  let needOversize = false;
 
-  // 最大三边 (降序逐边比较)
+  // 最大三边 (降序逐边比较); 落入 altMaxDim 后标记 needOversize 并继续校验重量/围长/最小尺寸等限制
   if (lim.maxDim && lim.maxDim.length === 3) {
     const md = lim.maxDim.slice().sort((a, b) => b - a);
     const over = d1 > md[0] + 1e-6 || d2 > md[1] + 1e-6 || d3 > md[2] + 1e-6;
     if (over) {
       const alt = lim.altMaxDim;
-      if (alt && alt.length === 3) {
+      const fitsAlt = alt && alt.length === 3 && (() => {
         const ad = alt.slice().sort((a, b) => b - a);
-        if (d1 <= ad[0] + 1e-6 && d2 <= ad[1] + 1e-6 && d3 <= ad[2] + 1e-6) {
-          return { blocked: false, reason: '', needOversize: true };
-        }
+        return d1 <= ad[0] + 1e-6 && d2 <= ad[1] + 1e-6 && d3 <= ad[2] + 1e-6;
+      })();
+      if (fitsAlt) {
+        needOversize = true;
+      } else {
+        return {
+          blocked: true, needOversize: false,
+          reason: `超最大尺寸 ${md[0]}×${md[1]}×${md[2]}cm（实际 ${fmtDims(d1, d2, d3)}）`,
+        };
       }
-      return {
-        blocked: true, needOversize: false,
-        reason: `超最大尺寸 ${md[0]}×${md[1]}×${md[2]}cm（实际 ${fmtDims(d1, d2, d3)}）`,
-      };
     }
   }
   if (lim.maxSide != null && d1 > lim.maxSide + 1e-6) {
@@ -176,19 +185,20 @@ function checkRateLimit(lim, kg, L, W, H, div, volKg) {
                reason: `小于最小尺寸 ${mn.join('×')}cm` };
     }
   }
-  return { blocked: false, reason: '', needOversize: false };
+  return { blocked: false, reason: '', needOversize };
 }
 
 /** 单条附加费条件判定 */
 function condHit(c, kg, L, W, H, div) {
   if (!c || typeof c !== 'object' || Array.isArray(c)) return false;
-  if (Object.keys(c).some(k => !SURCHARGE_CONDITION_KEYS.has(k))) return false;
+  const keys = Object.keys(c);
+  if (!keys.length || keys.some(k => !SURCHARGE_CONDITION_KEYS.has(k))) return false;
   const d = [L, W, H].slice().sort((a, b) => b - a);
   const [d1, d2, d3] = d;
   const girth = d1 + (d2 + d3) * 2;
   const sum3 = d1 + d2 + d3;
   const volKg = volKgOf(L, W, H, div);
-  for (const k of Object.keys(c)) {
+  for (const k of keys) {
     const v = c[k];
     if (k === 'weight_gt' && !(kg > v)) return false;
     else if (k === 'side_gt' && !(d1 > v)) return false;
@@ -202,14 +212,16 @@ function condHit(c, kg, L, W, H, div) {
     else if (k === 'vol_ratio_gt' && !(kg > 0 && volKg / kg > v)) return false;
     else if (k === 'vol_m3_gt' && !((L * W * H) / 1000000 > v)) return false;
     else if (k === 'dim_gt') {
+      if (!Array.isArray(v) || v.length !== 3 || v.some(x => !Number.isFinite(Number(x)))) return false;
       // 超过给定三边 (降序逐边比较) -> 命中
-      const lim = v.slice().sort((a, b) => a - b);   // 升序
+      const lim = v.map(Number).sort((a, b) => a - b);   // 升序
       const over = d[0] > lim[2] + 1e-6 || d[1] > lim[1] + 1e-6 || d[2] > lim[0] + 1e-6;
       if (!over) return false;
     }
     else if (k === 'dim_ge') {
+      if (!Array.isArray(v) || v.length !== 3 || v.some(x => !Number.isFinite(Number(x)))) return false;
       // d 为降序 [最长, 次长, 最短], 门槛也按降序逐边比对
-      const need = v.slice().sort((a, b) => b - a);
+      const need = v.map(Number).sort((a, b) => b - a);
       if (!(d[0] >= need[0] - EPS && d[1] >= need[1] - EPS && d[2] >= need[2] - EPS)) return false;
     }
   }
@@ -436,18 +448,14 @@ function quote(q, lib, inp, rule, preferRates) {
       out.oversize = true;
       out.note = '超出尺寸限制';
     }
-    // 起收/最大重量: 报价表逐国说明 (countryMinKg) 优先, 否则用原表规则
+    // 起收/最大重量: 报价表逐国说明 (countryMinKg) 优先, 否则用原表规则。
+    // 超出最大重量或低于起收重量统一拦截不可发，防止超重件按极小体积重低价报出。
     const minKg = (preferRates && q.countryMinKg != null) ? q.countryMinKg : rule.minKg;
     const w = checkWeight(minKg, rule.maxKg, kg);
     if (!w.ok) {
-      // weightBlocks: 原表 G 列检查了实重超限 -> 计费重判"超尺寸" -> 不可发
-      // 否则 (如递四方): G 列只看体积重, 实重超限时仍按体积重计费
-      if (rule.weightBlocks) {
-        out.blocked = true;
-        out.note = w.reason + ', 不可发';
-        return finalize(out);
-      }
-      out.note = w.reason + ' (按体积重计费)';
+      out.blocked = true;
+      out.note = w.reason + ', 不可发';
+      return finalize(out);
     }
   } else if (!rateLimited && preferRates && q.countryMinKg != null) {
     // 没有旧计算器 rule 时，报价表逐国起收重量 (countryMinKg) 仍必须生效
@@ -474,17 +482,10 @@ function quote(q, lib, inp, rule, preferRates) {
   const volKg = volumetricWeight(L, W, H, div);
   out.volKg = round2(volKg);
   out.divUsed = div;
-  // 报价表没给这个国家的体积重除数 -> divUsed 只是估算值, 前台要显示「不确定」
-  out.divUncertain = !!(preferRates && q.countryDivUncertain && !q.countryDiv);
-  // 实重不在允许范围时, 原表 F 列返回 "超尺寸" 文本, Excel 的 MAX 会忽略文本,
-  // 计费重只剩体积重。
-  let effKg = kg;
-  if (rule) {
-    const minK2 = (preferRates && q.countryMinKg != null) ? q.countryMinKg : rule.minKg;
-    const wchk = checkWeight(minK2, rule.maxKg, kg);
-    if (!wchk.ok && !rule.weightBlocks) effKg = 0;
-  }
-  let chg = Math.max(effKg, volKg);
+  // 报价表没给这个国家的体积重除数且也没有渠道/专线除数 -> divUsed 只是兜底估算值, 前台显示「不确定」
+  const hasKnownDiv = !!(q.countryDiv || (rule && rule.type === 'normal' && rule.div) || (q.mode === 'divider' && q.div));
+  out.divUncertain = !!(preferRates && !hasKnownDiv && (q.countryDivUncertain !== false));
+  let chg = Math.max(kg, volKg);
   out.chargeKg = round2(chg);
 
   // ---- 运费 ----
@@ -506,13 +507,14 @@ function quote(q, lib, inp, rule, preferRates) {
       if (wantLine && ln.name !== wantLine) continue;
       const vw = volumetricWeight(L, W, H, ln.div);
       const c = Math.max(kg, vw);
-      cands.push({ name: ln.name, div: ln.div, cost: c * ln.price, charge: c });
+      cands.push({ name: ln.name, div: ln.div, vol: vw, cost: c * ln.price, charge: c });
     }
     if (cands.length) {
       const best = cands.reduce((a, b) => (b.cost < a.cost ? b : a));
       freight = best.cost;
       out.line = best.name;
       out.divUsed = best.div;
+      out.volKg = round2(best.vol);
       out.chargeKg = round2(best.charge);
       fee = feeByBand(rule.feeBands, out.chargeKg);
       out.matched = true;
@@ -557,7 +559,11 @@ function quote(q, lib, inp, rule, preferRates) {
   }
 
   // ---- 超尺寸加收 ----
-  if (rule) freight += oversizeFee(rule, L, W, H);
+  // preferRates 模式下若报价表附加费 (q.sur) 已覆盖自动超尺寸规则，跳过旧规则 oversizeFee 防止重复收两次
+  const sheetHandlesOversize = !!(preferRates && q.sur && q.sur.some(
+    s => !s.manual && /超尺|尺寸/.test(String(s.name || ''))
+  ));
+  if (rule && !sheetHandlesOversize) freight += oversizeFee(rule, L, W, H);
 
   // 没有命中任何重量段 (超重 / 超档) -> 明确标注, 不要静默按 0 算
   if (!out.matched && !out.blocked) {
