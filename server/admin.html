@@ -95,8 +95,8 @@
   th.sticky-r { z-index: 4; background: var(--panel2); }
   td.sticky-r { border-left: 1px solid var(--line); }
   th.sticky-r:first-of-type { border-left: 1px solid var(--line2); }
-  .sr-1 { right: 258px; }   /* 运费 */
-  .sr-2 { right: 146px; }   /* 挂号费 */
+  .sr-1 { right: 260px; }   /* 运费 / 首续重 */
+  .sr-2 { right: 152px; }   /* 挂号费 */
   .sr-3 { right: 90px; }    /* 锁定 */
   .sr-4 { right: 0; }       /* 操作 */
   /* 固定列左边缘加阴影, 横向滚动时看得出「这里是钉住的」 */
@@ -202,16 +202,57 @@
   }
 
   .cell { display: flex; gap: 4px; align-items: center; }
+  .cell-fn { display: flex; flex-direction: column; gap: 4px; }
+  .fn-row { display: flex; align-items: center; gap: 4px; }
+  .fn-lbl {
+    font-size: 10px; color: var(--muted); font-weight: 590;
+    width: 14px; flex: none; text-align: center;
+  }
   /* 输入框比所在单元格亮一档 —— 不然在非 sticky 列里看不出这是个可改的框 */
-  .cell input {
+  .cell input, .cell-fn input {
     width: 86px; padding: 4px 6px; text-align: right;
     background: var(--panel-4); border-color: var(--accent);
     transition: border-color .15s, background .15s, box-shadow .15s;
   }
-  .cell input:hover { border-color: var(--accent); background: var(--panel-4); }
-  .cell input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-dim); }
+  .cell-fn input { width: 78px; padding: 3px 6px; font-size: 12px; }
+  .cell input:hover, .cell-fn input:hover { border-color: var(--accent); background: var(--panel-4); }
+  .cell input:focus, .cell-fn input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-dim); }
   .cell input.fee { width: 70px; }
-  .cell input.dirty { border-color: var(--warn); background: var(--warn-dim); box-shadow: 0 0 0 3px var(--warndim); }
+  .cell input.dirty, .cell-fn input.dirty { border-color: var(--warn); background: var(--warn-dim); box-shadow: 0 0 0 3px var(--warndim); }
+
+  /* 吸底批量保存浮条 */
+  .batch-bar {
+    position: fixed; left: calc(216px + 18px); right: 18px; bottom: 16px; z-index: 60;
+    display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+    padding: 10px 16px; border-radius: 10px;
+    background: var(--panel-2); border: 1px solid var(--warn);
+    box-shadow: 0 18px 46px -14px var(--shadow-deep), 0 0 0 1px var(--warn-dim);
+    backdrop-filter: blur(12px);
+    animation: toastin .18s ease-out;
+  }
+  .batch-bar .bb-dot {
+    width: 8px; height: 8px; border-radius: 50%; background: var(--warn);
+    box-shadow: 0 0 0 3px var(--warn-dim); flex: none;
+  }
+  .batch-bar b { font-size: 13px; color: var(--fg); }
+  .batch-bar .bb-sub { font-size: 12px; color: var(--muted); }
+  .batch-bar .grow { flex: 1; }
+  @media (max-width: 1280px) { .batch-bar { left: calc(188px + 14px); } }
+  @media (max-width: 980px) { .batch-bar { left: 12px; right: 12px; } }
+
+  /* 批量调价面板 */
+  .bulkgrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; align-items: end; }
+  .bulkgrid label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+  .bulkgrid input[type=number], .bulkgrid select { width: 100%; }
+  .bulk-presets { display: flex; gap: 5px; flex-wrap: wrap; margin-top: 8px; }
+  .bulk-presets button { font-size: 11.5px; padding: 3px 9px; border-radius: 999px; }
+  .bulk-preview {
+    margin-top: 12px; padding: 10px 12px; border-radius: var(--r);
+    background: var(--panel-2); border: 1px solid var(--line);
+    font-size: 12px;
+  }
+  .bulk-preview table { min-width: 0; font-size: 12px; margin-top: 8px; }
+  .bulk-preview th, .bulk-preview td { padding: 5px 8px; }
   .saved { color: var(--good); font-weight: 590; font-size: 11px; min-width: 44px; }
   .saved.err { color: var(--bad); }
   .saved.dirty { color: var(--warn); }
@@ -233,7 +274,7 @@
     font-weight: 590; color: var(--warn); letter-spacing: .4px;
   }
   /* 让表格窄屏时能横向滚动 —— 右侧四列的 sticky 才有意义 */
-  .tablewrap table { min-width: 1130px; }
+  .tablewrap table { min-width: 1170px; }
   /* 体积数 (可改, 渠道组级别 —— 跟运费/挂号费一样的编辑体验) */
   td.divcell input.divin { width: 78px; }
   td.divcell input.divin.uncertain { color: var(--bad); border-color: var(--bad); }
@@ -281,7 +322,7 @@
   .addgrid label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
   .addgrid input, .addgrid select { width: 100%; }
   #addpane .row { display: flex; gap: 8px; align-items: center; }
-  .badge { font-size: 11px; color: var(--bg); background: var(--accent); border-radius: 9px;
+  .badge { font-size: 11px; color: var(--on-accent); background: var(--accent); border-radius: 9px;
     padding: 0 6px; line-height: 16px; min-width: 16px; text-align: center; display: none; font-weight: 590; }
   .badge.show { display: inline-block; }
   .dd-item .badge { margin-left: 6px; }
@@ -347,7 +388,7 @@ const AuthGate = {
 createApp({
   components: {
     AppSidebar: A.AppSidebar, AppHeader: A.AppHeader, AuthGate,
-    Pager: A.Pager, PasswordModal: A.PasswordModal,
+    Pager: A.Pager, PasswordModal: A.PasswordModal, DialogHost: A.DialogHost,
   },
   setup() {
     const { logged, checking, me, mustChange, afterLogin, reset: resetAuth } = A.useAuth(async () => {
@@ -376,19 +417,17 @@ createApp({
     const sheetOpts = ref([]), countryOpts = ref([]), attrOpts = ref([]);
 
     // 面板开关
-    const showImport = ref(false), showAdd = ref(false);
+    const showAdd = ref(false);
+    const showBulk = ref(false);
     const showWelcome = ref(false);
 
-    // 导入
-    const impState = ref(''), impLog = ref(''), impReport = ref('');
-    // 导入进度条
-    const impProg = reactive({ show: false, pct: 0, step: 0, stepTotal: 0,
-                               stepDone: 0, stepName: '', label: '', elapsed: 0, steps: [] });
-    const welState = ref(''), welLog = ref(''), welReport = ref('');
-    const impBtn = ref(null), welBtn = ref(null);
-    const impFile = ref(null), welFile = ref(null);
-    let impTimer = null;
-    let impIsWelcome = false;
+    // 批量调价
+    const bulk = reactive({ field: 'price', mode: 'percent', value: '', skipLocked: true });
+    const bulkPreview = ref(null);
+    const bulkBusy = ref(false);
+    const bulkErr = ref('');
+    let bulkTimer = null;
+    const batchSaving = ref(false);
 
     // 新增费率档
     const n = reactive({ sheet:'', country:'', zone:'', line:'', attr:'', mode:'band',
@@ -404,6 +443,8 @@ createApp({
       for (const g of groups.value) for (const r of g.rows) out.push(r);
       return out;
     });
+    /** 当前页未保存的行 */
+    const dirtyRows = computed(() => allRows.value.filter(r => r._dirty));
     /** 当前筛选下某列有没有值 —— 全空就把整列藏了, 别浪费宽度 */
     const hasZone = computed(() => allRows.value.some(r => r.zone && r.zone !== '-'));
     const hasLine = computed(() => allRows.value.some(r =>
@@ -462,6 +503,7 @@ createApp({
         rows: (g.rows || []).map(t => ({
           ...t,
           _price: t.price == null ? '' : t.price,
+          _nextkg: t.nextkg == null ? '' : t.nextkg,
           _fee: t.fee == null ? '' : t.fee,
           _div: t.div == null ? '' : t.div,
           _dirty: false,
@@ -664,10 +706,12 @@ createApp({
 
     function markDirty(r) {
       const dp = r._price !== '' && Math.abs(Number(r._price) - (r.price || 0)) > 1e-9;
+      const dn = r.mode === 'firstnext' && r._nextkg !== ''
+        && Math.abs(Number(r._nextkg) - (r.nextkg || 0)) > 1e-9;
       const df = r._fee !== '' && Math.abs(Number(r._fee) - (r.fee || 0)) > 1e-9;
       // 体积数是渠道组级别的 —— 同一组的其它档位也会跟着变
       const dd = r._div !== '' && r.div != null && Math.abs(Number(r._div) - Number(r.div)) > 1e-9;
-      r._dirty = dp || df || dd;
+      r._dirty = dp || dn || df || dd;
       r._msg = r._dirty ? '未保存' : '';
       r._msgErr = false;
     }
@@ -676,8 +720,11 @@ createApp({
       r._msg = '保存中…'; r._msgErr = false;
       const patch = {};
       const dp = r._price !== '' && Math.abs(Number(r._price) - (r.price || 0)) > 1e-9;
+      const dn = r.mode === 'firstnext' && r._nextkg !== ''
+        && Math.abs(Number(r._nextkg) - (r.nextkg || 0)) > 1e-9;
       const df = r._fee !== '' && Math.abs(Number(r._fee) - (r.fee || 0)) > 1e-9;
       if (dp) patch.price = Number(r._price);
+      if (dn) patch.nextkg = Number(r._nextkg);
       if (df) patch.fee = Number(r._fee);
       // 体积数改了? 这一格是渠道组级别的, 整组一起变
       const divChanged = r._div !== '' && r.div != null
@@ -688,8 +735,9 @@ createApp({
       try {
         if (Object.keys(patch).length) {
           const res = await A.api('/api/rates/' + r.id, { method: 'PUT', body: patch });
-          r.price = res.tier.price; r.fee = res.tier.fee;
+          r.price = res.tier.price; r.fee = res.tier.fee; r.nextkg = res.tier.nextkg;
           r._price = res.tier.price; r._fee = res.tier.fee;
+          r._nextkg = res.tier.nextkg == null ? '' : res.tier.nextkg;
           rev.value = res.rev;
           version.value = '数据版本 v' + res.rev + ' · ' + new Date(res.updatedAt).toLocaleString('zh-CN');
         }
@@ -719,6 +767,182 @@ createApp({
       }
     }
 
+    /** 一键保存当前页全部未保存修改 (费率走原子批量接口, 体积数按组去重保存) */
+    async function saveAllDirty() {
+      const list = dirtyRows.value.slice();
+      if (!list.length || batchSaving.value) return;
+      batchSaving.value = true;
+      try {
+        const rateItems = [];
+        const divMap = new Map();
+        for (const r of list) {
+          const item = { id: r.id };
+          const dp = r._price !== '' && Math.abs(Number(r._price) - (r.price || 0)) > 1e-9;
+          const dn = r.mode === 'firstnext' && r._nextkg !== ''
+            && Math.abs(Number(r._nextkg) - (r.nextkg || 0)) > 1e-9;
+          const df = r._fee !== '' && Math.abs(Number(r._fee) - (r.fee || 0)) > 1e-9;
+          if (dp) item.price = Number(r._price);
+          if (dn) item.nextkg = Number(r._nextkg);
+          if (df) item.fee = Number(r._fee);
+          if (Object.keys(item).length > 1) rateItems.push(item);
+          const dd = r._div !== '' && r.div != null && Math.abs(Number(r._div) - Number(r.div)) > 1e-9;
+          if (dd && r.divKey) divMap.set(r.divKey, Number(r._div));
+        }
+
+        let savedCount = 0;
+        if (rateItems.length) {
+          const res = await A.api('/api/rates/batch', { method: 'POST', body: { items: rateItems } });
+          const byId = new Map((res.updated || []).map(t => [t.id, t]));
+          for (const r of list) {
+            const u = byId.get(r.id);
+            if (u) {
+              r.price = u.price; r.fee = u.fee; r.nextkg = u.nextkg;
+              r._price = u.price; r._fee = u.fee;
+              r._nextkg = u.nextkg == null ? '' : u.nextkg;
+            }
+          }
+          rev.value = res.rev;
+          version.value = '数据版本 v' + res.rev + ' · ' + new Date(res.updatedAt).toLocaleString('zh-CN');
+          savedCount += res.count || rateItems.length;
+        }
+
+        for (const [k, divVal] of divMap.entries()) {
+          const dres = await A.api('/api/divs', { method: 'PUT', body: { key: k, div: divVal } });
+          for (const o of allRows.value) {
+            if (o.divKey === k) {
+              o.div = dres.div; o._div = dres.div; o.divSrc = dres.src; o.divUncertain = false;
+            }
+          }
+          rev.value = dres.rev;
+          version.value = '数据版本 v' + dres.rev + ' · ' + new Date(dres.updatedAt).toLocaleString('zh-CN');
+          savedCount++;
+        }
+
+        for (const r of list) {
+          markDirty(r);
+          if (!r._dirty) { r._msg = '已保存 ✓'; r._msgErr = false; }
+        }
+        toast(`已批量保存 ${savedCount} 项修改 · 数据版本 v${rev.value}`);
+        loadChanges();
+      } catch (e) {
+        toast('批量保存失败: ' + e.message, 'err');
+      } finally {
+        batchSaving.value = false;
+      }
+    }
+
+    function discardAllDirty() {
+      for (const r of dirtyRows.value) {
+        r._price = r.price == null ? '' : r.price;
+        r._nextkg = r.nextkg == null ? '' : r.nextkg;
+        r._fee = r.fee == null ? '' : r.fee;
+        r._div = r.div == null ? '' : r.div;
+        r._dirty = false;
+        r._msg = '';
+        r._msgErr = false;
+      }
+    }
+
+    /* ---------------- 筛选结果批量调价 ---------------- */
+    function bulkFilterObj() {
+      return {
+        sheet: fSheet.value || '',
+        country: fCountry.value || '',
+        attr: fAttr.value || '',
+        q: q.value.trim(),
+      };
+    }
+
+    function scheduleBulkPreview() {
+      bulkErr.value = '';
+      clearTimeout(bulkTimer);
+      const val = Number(bulk.value);
+      if (bulk.value === '' || !isFinite(val) || val === 0) {
+        bulkPreview.value = null;
+        return;
+      }
+      bulkTimer = setTimeout(fetchBulkPreview, 240);
+    }
+
+    async function fetchBulkPreview() {
+      const val = Number(bulk.value);
+      if (bulk.value === '' || !isFinite(val) || val === 0) {
+        bulkPreview.value = null;
+        return;
+      }
+      bulkErr.value = '';
+      try {
+        const res = await A.api('/api/rates/bulk-adjust', {
+          method: 'POST',
+          body: {
+            filter: bulkFilterObj(),
+            field: bulk.field,
+            mode: bulk.mode,
+            value: val,
+            skipLocked: bulk.skipLocked,
+            dryRun: true,
+          },
+        });
+        bulkPreview.value = res;
+      } catch (e) {
+        bulkPreview.value = null;
+        bulkErr.value = e.message;
+      }
+    }
+
+    function pickBulkPreset(v) {
+      bulk.value = v;
+      fetchBulkPreview();
+    }
+
+    async function applyBulkAdjust() {
+      const val = Number(bulk.value);
+      if (bulk.value === '' || !isFinite(val) || val === 0) {
+        bulkErr.value = '请先填写非 0 的调价幅度';
+        return;
+      }
+      if (!bulkPreview.value) await fetchBulkPreview();
+      if (!bulkPreview.value || !bulkPreview.value.affected) {
+        bulkErr.value = '当前筛选条件下没有可调整的档位';
+        return;
+      }
+      const fieldCn = bulk.field === 'fee' ? '挂号费' : bulk.field === 'price_and_nextkg' ? '运费及续重价' : '运费单价';
+      const deltaCn = bulk.mode === 'percent' ? `${val > 0 ? '+' : ''}${val}%` : `${val > 0 ? '+' : ''}¥${val}`;
+      const ok = await A.confirmAction({
+        title: '确认执行批量调价',
+        message: `将把当前筛选命中的 ${bulkPreview.value.affected} 条档位的「${fieldCn}」统一调整 ${deltaCn}`
+          + (bulkPreview.value.skippedLocked ? `（自动跳过 ${bulkPreview.value.skippedLocked} 条已锁定档位）` : '')
+          + '。\n操作会生成一条汇总改动记录，确认继续吗？',
+        confirmText: '确认调价',
+      });
+      if (!ok) return;
+      bulkBusy.value = true;
+      bulkErr.value = '';
+      try {
+        const res = await A.api('/api/rates/bulk-adjust', {
+          method: 'POST',
+          body: {
+            filter: bulkFilterObj(),
+            field: bulk.field,
+            mode: bulk.mode,
+            value: val,
+            skipLocked: bulk.skipLocked,
+            dryRun: false,
+          },
+        });
+        toast(`批量调价完成：已更新 ${res.affected} 条档位 · 数据版本 v${res.rev}`);
+        bulk.value = '';
+        bulkPreview.value = null;
+        showBulk.value = false;
+        await refreshVersion();
+        await loadAll();
+      } catch (e) {
+        bulkErr.value = e.message;
+      } finally {
+        bulkBusy.value = false;
+      }
+    }
+
     async function toggleLock(r) {
       const want = !r.locked;
       try {
@@ -737,7 +961,10 @@ createApp({
     function applyFilter() {
       page.value = 1;
       clearTimeout(filterTimer);
-      filterTimer = setTimeout(() => loadRows(false).catch(e => loadErr.value = e.message), 220);
+      filterTimer = setTimeout(() => {
+        loadRows(false).catch(e => loadErr.value = e.message);
+        if (showBulk.value) scheduleBulkPreview();
+      }, 220);
     }
     function setPage(p) { page.value = p; loadRows(false).catch(e => { loadErr.value = e.message; }); }
 
@@ -759,153 +986,6 @@ createApp({
       applyFilter();
     }
     function setSize(n) { size.value = n; page.value = 1; loadRows(false).catch(e => { loadErr.value = e.message; }); }
-
-    /* ---------------- 整表导入 ---------------- */
-    async function uploadTable(file, isWelcome) {
-      const state = isWelcome ? welState : impState;
-      const log = isWelcome ? welLog : impLog;
-      const btnRef = isWelcome ? welBtn : impBtn;
-      if (!file) { state.value = '先选一个 .xlsx 文件'; return; }
-      if (!/\.xlsx$/i.test(file.name)) { state.value = '只支持 .xlsx'; return; }
-      if (btnRef.value) btnRef.value.disabled = true;
-      state.value = `正在上传 ${file.name} (${(file.size / 1048576).toFixed(1)} MB)…`;
-      log.value = '';
-      impProg.show = true; impProg.pct = 0; impProg.step = 0; impProg.stepDone = 0;
-      impProg.stepName = '上传文件'; impProg.label = '上传文件';
-      impProg.elapsed = 0; impProg.steps = IMP_STEPS;
-      try {
-        const buf = await file.arrayBuffer();
-        const bytes = new Uint8Array(buf);
-        let bin = '';
-        const CH = 0x8000;
-        for (let i = 0; i < bytes.length; i += CH) {
-          bin += String.fromCharCode.apply(null, bytes.subarray(i, i + CH));
-        }
-        const b64 = btoa(bin);
-        await A.api('/api/import-file', { method: 'POST', body: { filename: file.name, data: b64 } });
-        state.value = '已提交, 正在抽取…';
-        pollImport(isWelcome);
-      } catch (e) {
-        state.value = '上传失败: ' + e.message;
-        if (btnRef.value) btnRef.value.disabled = false;
-      }
-    }
-    // pipeline 的 7 个步骤 (和 run_pipeline.py 的 STEPS 一致)
-    const IMP_STEPS = ['抽取费率档', '抽取专线三线', '抽取尺寸限制与附加费',
-                       '抽取逐国体积重除数', '抽取定价规则', '打包数据', '合并并生成数据文件'];
-
-    function applyProgress(j) {
-      impProg.show = true;
-      impProg.pct = Math.max(0, Math.min(100, Number(j.progress) || 0));
-      impProg.step = Number(j.step) || 0;
-      impProg.stepTotal = Number(j.stepTotal) || 0;
-      impProg.stepDone = Number(j.stepDone) || 0;
-      impProg.stepName = j.stepName || '';
-      impProg.elapsed = Number(j.elapsed) || 0;
-      impProg.steps = IMP_STEPS;
-      if (j.state === 'done') impProg.label = '导入完成';
-      else if (j.state === 'failed') impProg.label = '导入失败';
-      else if (impProg.step > 0) {
-        impProg.label = `第 ${impProg.step} 步 · ${impProg.stepName}`;
-      } else {
-        impProg.label = '上传文件';
-      }
-    }
-
-    async function fetchImportOnce(isWelcome) {
-      const state = isWelcome ? welState : impState;
-      const log = isWelcome ? welLog : impLog;
-      const btnRef = isWelcome ? welBtn : impBtn;
-      let j;
-      try { j = await A.api('/api/import-status'); } catch (e) { return; }
-      log.value = (j.log || []).join('\n');
-      if (j.state === 'running') {
-        applyProgress(j);
-        state.value = '正在处理…';
-        return;
-      }
-      if (impTimer) { clearInterval(impTimer); impTimer = null; }
-      if (btnRef.value) btnRef.value.disabled = false;
-      if (j.state === 'done') { applyProgress(j); impProg.pct = 100; }
-      if (j.state === 'failed' || j.state === 'expired') {
-        state.value = '失败: ' + (j.error || '未知错误');
-        applyProgress(j);
-        return;
-      }
-      if (j.state !== 'done') return;
-      const r = j.result || {};
-      const rep = r.report || {};
-      const c = rep.counts || {};
-      state.value = `完成 · 数据版本 v${r.rev} · 价格更新 ${c.changed || 0} · 新增渠道档 ${c.added || 0} · 移除 ${c.removed || 0}`
-        + (r.lockedPreserved ? ` · 锁定保留 ${r.lockedPreserved} 档` : '');
-      const html = buildReport(rep);
-      if (isWelcome) welReport.value = html; else impReport.value = html;
-      await refreshVersion();
-      await loadAll();
-      await loadLocks();
-      await fillFilters();
-    }
-
-    // 标签页切到后台时, 浏览器的 setInterval 会被节流; 切回前台立刻拉一次状态，不再重复创建 interval。
-    function onVisibilityChange() {
-      if (document.visibilityState === 'visible' && impTimer) {
-        fetchImportOnce(impIsWelcome);
-      }
-    }
-
-    function pollImport(isWelcome) {
-      impIsWelcome = !!isWelcome;
-      if (impTimer) clearInterval(impTimer);
-      impTimer = setInterval(() => fetchImportOnce(impIsWelcome), 2000);
-      fetchImportOnce(impIsWelcome);
-    }
-
-    function buildReport(rep) {
-      const c = rep.counts || {};
-      const bySheet = rep.bySheet || {};
-      const sheets = Object.keys(bySheet).sort((a, b) =>
-        (bySheet[b].changed + bySheet[b].added + bySheet[b].removed) -
-        (bySheet[a].changed + bySheet[a].added + bySheet[a].removed));
-      let html = '';
-      if (sheets.length) {
-        html += '<div class="muted" style="font-size:12.5px;margin:12px 0 6px">按渠道汇总</div>'
-          + '<div class="repcard"><table><thead><tr><th>渠道</th><th>价格更新</th><th>新增</th><th>移除</th></tr></thead><tbody>'
-          + sheets.map(s => `<tr><td>${A.esc(s)}</td>`
-            + `<td class="num rep-new">${bySheet[s].changed || 0}</td>`
-            + `<td class="num rep-new">${bySheet[s].added || 0}</td>`
-            + `<td class="num rep-del">${bySheet[s].removed || 0}</td></tr>`).join('')
-          + '</tbody></table></div>';
-      }
-      const rows = (arr, cols) => {
-        if (!arr || !arr.length) return '';
-        return '<div class="repcard"><table><thead><tr>'
-          + cols.map(x => `<th>${x[0]}</th>`).join('') + '</tr></thead><tbody>'
-          + arr.map(r => '<tr>' + cols.map(x => `<td class="${x[2] || ''}">${x[1](r)}</td>`).join('') + '</tr>').join('')
-          + '</tbody></table></div>';
-      };
-      if ((rep.changed || []).length) {
-        html += `<div class="muted" style="font-size:12.5px;margin:12px 0 6px">价格有变化的档位 (${rep.changed.length})</div>`
-          + rows(rep.changed, [['渠道 / 国家 / 重量段', r => A.esc(r.label)],
-            ['原运费', r => `<span class="rep-old">${A.esc(r.oldPrice)}</span>`, 'num'],
-            ['新运费', r => `<b class="rep-new">${A.esc(r.newPrice)}</b>`, 'num'],
-            ['原挂号费', r => `<span class="rep-old">${A.esc(r.oldFee)}</span>`, 'num'],
-            ['新挂号费', r => `<b class="rep-new">${A.esc(r.newFee)}</b>`, 'num']]);
-      }
-      if ((rep.added || []).length) {
-        html += `<div class="muted" style="font-size:12.5px;margin:12px 0 6px">新增的档位 (${rep.added.length}) —— 多半是新渠道</div>`
-          + rows(rep.added, [['渠道 / 国家 / 重量段', r => A.esc(r.label)],
-            ['运费', r => `<b class="rep-new">${A.esc(r.price)}</b>`, 'num'],
-            ['挂号费', r => A.esc(r.fee), 'num']]);
-      }
-      if ((rep.removed || []).length) {
-        html += `<div class="muted" style="font-size:12.5px;margin:12px 0 6px">移除的档位 (${rep.removed.length}) —— 报价表里没有了</div>`
-          + rows(rep.removed, [['渠道 / 国家 / 重量段', r => A.esc(r.label)],
-            ['原运费', r => `<span class="rep-del">${A.esc(r.price)}</span>`, 'num'],
-            ['原挂号费', r => A.esc(r.fee), 'num']]);
-      }
-      if (rep.truncated) html += '<div class="muted" style="font-size:12px;margin-top:8px">明细太多, 只显示前 300 条</div>';
-      return html;
-    }
 
     /* ---------------- 新增费率档 ---------------- */
     async function addRate() {
@@ -978,8 +1058,9 @@ createApp({
       const typing = tag === 'input' || tag === 'textarea' || tag === 'select'
         || (e.target && e.target.isContentEditable);
       if (e.key === 'Escape') {
+        if (A.hasConfirmOpen && A.hasConfirmOpen()) return;
         if (showAdd.value) showAdd.value = false;
-        else if (showImport.value) showImport.value = false;
+        else if (showBulk.value) showBulk.value = false;
         else if (showWelcome.value) showWelcome.value = false;
         return;
       }
@@ -995,27 +1076,25 @@ createApp({
     }
     onMounted(async () => {
       document.addEventListener('keydown', onKey);
-      document.addEventListener('visibilitychange', onVisibilityChange);
       try { await afterLogin(); } catch (e) { logged.value = false; }
     });
     onUnmounted(() => {
       document.removeEventListener('keydown', onKey);
-      document.removeEventListener('visibilitychange', onVisibilityChange);
-      if (impTimer) clearInterval(impTimer);
+      clearTimeout(bulkTimer);
     });
 
     return {
       logged, checking, me, mustChange, version, rev, rows, groups, totalGroups, summary, collapsed, total, page, size, pages, hasZone, hasLine, hasMode,
       isOpen, toggleGroup, expandAll, collapseAll, colspan, openCount, chgBadge, chgSpark, showPwd, loadErr,
       q, fSheet, fCountry, fAttr, sheetOpts, countryOpts, attrOpts,
-      showImport, showAdd, showWelcome,
-      impState, impLog, impReport, impBtn, impFile, welState, welLog, welReport, welBtn, welFile,
-      impProg, IMP_STEPS,
+      showAdd, showBulk, showWelcome,
+      dirtyRows, batchSaving, saveAllDirty, discardAllDirty,
+      bulk, bulkPreview, bulkBusy, bulkErr, scheduleBulkPreview, fetchBulkPreview, pickBulkPreset, applyBulkAdjust,
       n, addMsg, addErr, lockCount,
       countText, lockCountText, MODE_CN, toasts, chips, clearChip, clearAllFilters, updatedText,
       onEdit, markDirty, saveRow, toggleLock, applyFilter, setPage, setSize, exportDivs, chColor,
       barPx, toggleSheet, topSheets,
-      uploadTable, addRate, afterLogin, logout, refreshVersion, loadAll, refreshAll,
+      addRate, afterLogin, logout, refreshVersion, loadAll, refreshAll,
     };
   },
   template: `
@@ -1071,26 +1150,11 @@ createApp({
                 <p class="muted" style="font-size:12px;margin:5px 0 0">成员使用同一服务器地址和你提供的账号登录。</p>
               </div>
             </div>
-            <p>上传一份《渠道整合报价》xlsx，系统会自动抽取渠道、国家、重量段和附加费规则。</p>
-            <p class="muted">每个渠道一个 sheet，表头写「国家 / 尺寸限制 / 运费 / 重量 / 普货 / 带电」这类即可。</p>
+            <p>前往导入中心上传《渠道整合报价》xlsx，系统会先生成差异预览，核对无误后再确认入库。</p>
             <div class="wrow">
-              <input type="file" accept=".xlsx" style="font-size:13px" @change="welFile = $event.target.files[0]">
-              <button class="primary" ref="welBtn" @click="uploadTable(welFile, true)">上传并导入</button>
-              <span class="muted">{{ welState }}</span>
+              <a class="tb" style="background:var(--accent);border-color:var(--accent);color:var(--on-accent);font-weight:600" href="/admin/import">⇧ 前往导入中心</a>
+              <a class="tb" href="/admin/users">打开成员管理 →</a>
             </div>
-            <div class="progwrap" v-if="impProg.show">
-              <div class="progbar"><i :style="{width: impProg.pct + '%'}"></i></div>
-              <div class="progtxt">
-                <b>{{ impProg.label }}</b>
-                <span class="muted">{{ impProg.pct }}% · 已用 {{ impProg.elapsed }} 秒</span>
-              </div>
-              <div class="progsteps">
-                <span v-for="(s, i) in impProg.steps" :key="i"
-                      :class="{ on: i + 1 === impProg.step, done: i + 1 <= impProg.stepDone }">{{ s }}</span>
-              </div>
-            </div>
-            <pre class="implog" :class="{show: welLog}">{{ welLog }}</pre>
-            <div v-html="welReport"></div>
           </div>
 
           <!-- 仪表条 + 渠道分布: 合成一个卡片, 别把表格挤到屏幕外 -->
@@ -1175,8 +1239,9 @@ createApp({
             <button @click="expandAll" title="展开所有渠道的档位">展开全部</button>
             <button @click="collapseAll" title="全部收起, 一屏只看渠道清单">收起全部</button>
             <span class="tbsep"></span>
-            <button @click="showAdd = !showAdd">+ 新增费率档</button>
-            <button @click="showImport = !showImport">⬆ 整表导入</button>
+            <button @click="showAdd = !showAdd; if (showAdd) showBulk = false">+ 新增费率档</button>
+            <button @click="showBulk = !showBulk; if (showBulk) { showAdd = false; scheduleBulkPreview(); }">± 批量调价</button>
+            <a class="tb" href="/admin/import" title="在导入中心先预览差异再确认入库">⇧ 导入中心</a>
             <button @click="exportDivs" title="导出当前筛选下的渠道组体积数 (渠道/国家/来源/档位数), 拿去跟源报价表对账">导出体积数 CSV</button>
             <span style="flex:1"></span>
             <span class="err" style="margin:0" v-if="loadErr">{{ loadErr }}</span>
@@ -1189,35 +1254,84 @@ createApp({
               </span>
               <span class="chip ghost" @click="clearAllFilters" title="清空所有筛选条件">清空筛选</span>
             </span>
-            <span class="grow"></span>
-            <span class="ov-keys"><kbd>/</kbd> 搜索 <kbd>n</kbd> 新增档位 <kbd>Esc</kbd> 关闭面板</span>
           </div>
 
-          <!-- 整表导入面板 -->
-          <div class="pane" v-if="showImport">
-            <h3>整表导入</h3>
-            <p class="muted" style="margin:0 0 10px;font-size:12.5px">
-              上传新的《渠道整合报价》xlsx。系统会自动抽取、对比、然后应用:
-              <b>新渠道自动加上, 有价格变化的自动更新, 锁定的档位保留不动</b>。整表里没有的渠道会被移除。
+          <!-- 批量调价面板 -->
+          <div class="pane" v-if="showBulk">
+            <h3>按当前筛选批量调价</h3>
+            <p class="muted" style="margin:0 0 12px;font-size:12.5px">
+              作用于当前筛选条件命中的全部费率档（跨分页生效）。先实时预览变动样本，确认后再一次写入并记入改动记录。
             </p>
-            <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
-              <input type="file" accept=".xlsx" style="font-size:13px" @change="impFile = $event.target.files[0]">
-              <button class="primary" ref="impBtn" @click="uploadTable(impFile, false)">开始导入</button>
-              <span class="muted">{{ impState }}</span>
+            <div class="bulkgrid">
+              <label>调整字段
+                <select v-model="bulk.field" @change="scheduleBulkPreview">
+                  <option value="price">运费单价 / 首重价</option>
+                  <option value="price_and_nextkg">运费 + 续重价</option>
+                  <option value="fee">挂号费</option>
+                </select>
+              </label>
+              <label>调价方式
+                <select v-model="bulk.mode" @change="bulk.value = ''; bulkPreview = null">
+                  <option value="percent">按百分比 (%)</option>
+                  <option value="fixed">按固定金额 (¥)</option>
+                </select>
+              </label>
+              <label>{{ bulk.mode === 'percent' ? '幅度 (%)' : '金额 (¥)' }}
+                <input type="number" step="0.5" v-model="bulk.value"
+                       :placeholder="bulk.mode === 'percent' ? '如 5 或 -3' : '如 2 或 -1.5'"
+                       @input="scheduleBulkPreview">
+              </label>
+              <label style="flex-direction:row;align-items:center;gap:6px;cursor:pointer;padding-bottom:6px">
+                <input type="checkbox" v-model="bulk.skipLocked" @change="scheduleBulkPreview" style="width:auto">
+                <span>跳过已锁定档位</span>
+              </label>
             </div>
-            <div class="progwrap" v-if="impProg.show">
-              <div class="progbar"><i :style="{width: impProg.pct + '%'}"></i></div>
-              <div class="progtxt">
-                <b>{{ impProg.label }}</b>
-                <span class="muted">{{ impProg.pct }}% · 已用 {{ impProg.elapsed }} 秒</span>
-              </div>
-              <div class="progsteps">
-                <span v-for="(s, i) in impProg.steps" :key="i"
-                      :class="{ on: i + 1 === impProg.step, done: i + 1 <= impProg.stepDone }">{{ s }}</span>
-              </div>
+            <div class="bulk-presets">
+              <span class="muted" style="font-size:11.5px;align-self:center;margin-right:4px">快捷幅度</span>
+              <template v-if="bulk.mode === 'percent'">
+                <button type="button" @click="pickBulkPreset(3)">+3%</button>
+                <button type="button" @click="pickBulkPreset(5)">+5%</button>
+                <button type="button" @click="pickBulkPreset(10)">+10%</button>
+                <button type="button" @click="pickBulkPreset(-3)">-3%</button>
+                <button type="button" @click="pickBulkPreset(-5)">-5%</button>
+              </template>
+              <template v-else>
+                <button type="button" @click="pickBulkPreset(1)">+¥1</button>
+                <button type="button" @click="pickBulkPreset(2)">+¥2</button>
+                <button type="button" @click="pickBulkPreset(5)">+¥5</button>
+                <button type="button" @click="pickBulkPreset(-1)">-¥1</button>
+                <button type="button" @click="pickBulkPreset(-2)">-¥2</button>
+              </template>
             </div>
-            <pre class="implog" :class="{show: impLog}">{{ impLog }}</pre>
-            <div v-html="impReport"></div>
+            <div class="bulk-preview" v-if="bulkPreview">
+              <div>
+                命中 <b>{{ bulkPreview.matched }}</b> 条档位 · 将实际更新 <b style="color:var(--accent-hi)">{{ bulkPreview.affected }}</b> 条
+                <span class="muted" v-if="bulkPreview.skippedLocked">（跳过 {{ bulkPreview.skippedLocked }} 条已锁定）</span>
+              </div>
+              <table v-if="bulkPreview.preview && bulkPreview.preview.length">
+                <thead><tr><th>样本档位 (前 {{ bulkPreview.preview.length }} 条)</th><th class="num">原值</th><th class="num">调后值</th></tr></thead>
+                <tbody>
+                  <tr v-for="p in bulkPreview.preview" :key="p.id">
+                    <td>{{ p.label }}</td>
+                    <td class="num muted">
+                      {{ bulk.field === 'fee' ? Number(p.oldFee).toFixed(2) : Number(p.oldPrice).toFixed(2) }}
+                      <span v-if="bulk.field === 'price_and_nextkg' && p.oldNextkg != null"> / 续 {{ Number(p.oldNextkg).toFixed(2) }}</span>
+                    </td>
+                    <td class="num" style="color:var(--accent-hi);font-weight:600">
+                      {{ bulk.field === 'fee' ? Number(p.newFee).toFixed(2) : Number(p.newPrice).toFixed(2) }}
+                      <span v-if="bulk.field === 'price_and_nextkg' && p.newNextkg != null"> / 续 {{ Number(p.newNextkg).toFixed(2) }}</span>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <div class="row" style="margin-top:12px;display:flex;gap:8px;align-items:center">
+              <button class="primary" :disabled="bulkBusy || !bulkPreview || !bulkPreview.affected" @click="applyBulkAdjust">
+                {{ bulkBusy ? '执行中…' : '执行批量调价' }}
+              </button>
+              <button @click="showBulk = false">取消</button>
+              <span class="err" style="margin:0" v-if="bulkErr">{{ bulkErr }}</span>
+            </div>
           </div>
 
           <!-- 新增费率档面板 -->
@@ -1269,9 +1383,9 @@ createApp({
                 <th style="width:110px">重量段</th>
                 <th style="width:92px" class="editable" title="体积重除数 = 长×宽×高÷这个数。改这一格会改掉同渠道同国家的全部重量段">
                   体积数<span class="ed">✎ 可改</span></th>
-                <th style="width:130px" class="sticky-r sr-1 editable">运费 ¥/kg<span class="ed">✎ 可改</span></th>
-                <th style="width:112px" class="sticky-r sr-2 editable">挂号费<span class="ed">✎ 可改</span></th>
-                <th style="width:56px" class="sticky-r sr-3">锁定</th>
+                <th style="width:166px" class="sticky-r sr-1 editable">运费 / 首续重<span class="ed">✎ 可改</span></th>
+                <th style="width:108px" class="sticky-r sr-2 editable">挂号费<span class="ed">✎ 可改</span></th>
+                <th style="width:62px" class="sticky-r sr-3">锁定</th>
                 <th style="width:90px" class="sticky-r sr-4">操作</th>
               </tr></thead>
               <tbody>
@@ -1309,11 +1423,28 @@ createApp({
                                + ' · 同组共 ' + r.divTiers + ' 个重量段共用它, 改这里会改掉整组'">
                     </div>
                   </td>
-                  <td class="sticky-r sr-1 editable"><div class="cell">
-                    <input class="price" type="number" step="0.01" min="0"
-                      :value="r._price" :class="{dirty: r._dirty}"
-                      @input="onEdit(r, '_price', $event)">
-                  </div></td>
+                  <td class="sticky-r sr-1 editable">
+                    <div v-if="r.mode === 'firstnext'" class="cell-fn"
+                         :title="'首重 ' + (r.first_kg || '—') + 'kg · 续重每 ' + (r.next_kg || '—') + 'kg'">
+                      <div class="fn-row">
+                        <span class="fn-lbl">首</span>
+                        <input class="price" type="number" step="0.01" min="0"
+                          :value="r._price" :class="{dirty: r._dirty}"
+                          @input="onEdit(r, '_price', $event)">
+                      </div>
+                      <div class="fn-row">
+                        <span class="fn-lbl">续</span>
+                        <input class="price" type="number" step="0.01" min="0"
+                          :value="r._nextkg" :class="{dirty: r._dirty}"
+                          @input="onEdit(r, '_nextkg', $event)">
+                      </div>
+                    </div>
+                    <div v-else class="cell">
+                      <input class="price" type="number" step="0.01" min="0"
+                        :value="r._price" :class="{dirty: r._dirty}"
+                        @input="onEdit(r, '_price', $event)">
+                    </div>
+                  </td>
                   <td class="sticky-r sr-2 editable"><div class="cell">
                     <input class="fee" type="number" step="0.01" min="0"
                       :value="r._fee" :class="{dirty: r._dirty}"
@@ -1354,10 +1485,22 @@ createApp({
           />
 
           <div class="pagehint">
-            <div class="ph-row"><i></i>改价只影响<b>运费单价</b>和<b>挂号费</b>；改<b>体积数</b>会影响<b>同渠道同国家的全部重量段</b>（除数按渠道组算）。</div>
+            <div class="ph-row"><i></i>支持行内编辑<b>运费</b>、<b>首重/续重价</b>、<b>挂号费</b>和<b>体积数</b>；改多条后可直接用底部浮条一键批量保存。</div>
             <div class="ph-row"><i></i>改完前台会在一分钟内自动同步（或手动刷新）。</div>
-            <div class="ph-row"><i></i>批量导入整张新报价表：在本地跑 <code>脚本\推送报价.py</code>。</div>
-            <div class="ph-row"><i></i>打开「锁定」开关的档位，整表推送时<b>保留不动</b>。</div>
+            <div class="ph-row"><i></i>需要整体替换报价表时，请使用左侧或工具条的「导入中心」先预览差异再确认入库。</div>
+            <div class="ph-row"><i></i>打开「锁定」开关的档位，整表导入和批量调价（默认勾选跳过锁定）时<b>保留不动</b>。</div>
+          </div>
+
+          <!-- 吸底未保存汇总条 -->
+          <div class="batch-bar" v-if="dirtyRows.length" role="status" aria-live="polite">
+            <span class="bb-dot" aria-hidden="true"></span>
+            <b>有 {{ dirtyRows.length }} 条未保存修改</b>
+            <span class="bb-sub">批量保存会原子生效并记入一条汇总改动记录</span>
+            <span class="grow"></span>
+            <button type="button" :disabled="batchSaving" @click="discardAllDirty">放弃全部修改</button>
+            <button type="button" class="primary" :disabled="batchSaving" @click="saveAllDirty">
+              {{ batchSaving ? '正在保存…' : ('一键保存全部 (' + dirtyRows.length + ')') }}
+            </button>
           </div>
         </template>
       </main>
@@ -1366,6 +1509,7 @@ createApp({
         <div class="toast" :class="t.kind" v-for="t in toasts" :key="t.id">{{ t.msg }}</div>
       </div>
 
+      <DialogHost />
       <PasswordModal :show="showPwd || mustChange" :required="mustChange" @close="showPwd = false" />
     </div>
   `,

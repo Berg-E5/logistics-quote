@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'unsafe-inline'; script-src 'self'">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>正在连接中央服务器…</title>
+  <style>
+    :root {
+      color-scheme: dark light;
+      --bg: #07080b;
+      --panel: #11141c;
+      --line-2: rgba(255,255,255,.12);
+      --fg: #f0f3f8;
+      --muted: #9098ab;
+      --accent: #5b95ff;
+      --accent-dim: rgba(91,149,255,.14);
+      --violet-dim: rgba(164,147,255,.13);
+      --ov-4: rgba(255,255,255,.065);
+      --shadow: rgba(0,0,0,.62);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif;
+    }
+    @media (prefers-color-scheme: light) {
+      :root {
+        --bg: #eef1f6;
+        --panel: #ffffff;
+        --line-2: rgba(16,22,34,.15);
+        --fg: #141922;
+        --muted: #5e6776;
+        --accent: #2560c8;
+        --accent-dim: rgba(37,96,200,.11);
+        --violet-dim: rgba(101,81,204,.10);
+        --ov-4: rgba(16,22,34,.075);
+        --shadow: rgba(28,38,56,.16);
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 18px;
+      background:
+        radial-gradient(900px 460px at 18% -10%, var(--accent-dim), transparent 64%),
+        radial-gradient(640px 380px at 90% 4%, var(--violet-dim), transparent 62%),
+        var(--bg);
+      color: var(--fg); -webkit-font-smoothing: antialiased;
+    }
+    .card {
+      width: min(380px, calc(100vw - 32px)); padding: 28px 26px; border-radius: 12px;
+      background: var(--panel); border: 1px solid var(--line-2);
+      box-shadow: inset 0 1px 0 var(--ov-4), 0 24px 60px var(--shadow);
+      display: flex; flex-direction: column; align-items: center; text-align: center; gap: 12px;
+    }
+    .spinner {
+      width: 28px; height: 28px; border-radius: 50%;
+      border: 2.5px solid var(--accent-dim); border-top-color: var(--accent);
+      animation: spin .85s linear infinite;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    h1 { margin: 2px 0 0; font-size: 15.5px; font-weight: 600; }
+    p {
+      margin: 0; color: var(--muted); font: 12px/1.6 ui-monospace, Consolas, monospace;
+      max-width: 100%; overflow-wrap: anywhere;
+    }
+  </style>
+</head>
+<body>
+  <main class="card" role="status" aria-live="polite">
+    <div class="spinner" aria-hidden="true"></div>
+    <h1>正在连接中央服务器…</h1>
+    <p id="server"></p>
+  </main>
+  <script src="loading.js"></script>
+</body>
+</html>

@@ -37,30 +37,30 @@
      属性(时效/可发/尺寸)另起一行当说明, 不再挤在同一行抢注意力。 */
   .reco-who {
     display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap;
-    padding: 13px 18px 12px; border-bottom: 1px solid var(--line);
+    padding: 10px 16px 9px; border-bottom: 1px solid var(--line);
   }
   .reco-tag {
     font-size: 10px; font-weight: 590; letter-spacing: .5px; color: var(--muted);
     text-transform: uppercase; flex: none;
   }
   .reco-who b {
-    font-size: 18px; font-weight: 640; color: var(--fg); letter-spacing: -.3px;
+    font-size: 16.5px; font-weight: 640; color: var(--fg); letter-spacing: -.3px;
     line-height: 1.2;
   }
   .reco-reason {
-    font-size: 12px; color: var(--fg-2); margin-left: auto; text-align: right;
-    flex-basis: 100%; margin-top: 2px;
+    font-size: 11.5px; color: var(--fg-2); margin-left: auto; text-align: right;
+    flex-basis: 100%; margin-top: 1px;
   }
   .reco-side {
     display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: 1px; background: var(--line); flex: 1;
   }
-  .reco-side .stat { background: var(--panel); }
+  .reco-side .stat { background: var(--panel); padding: 10px 14px 11px; min-height: 66px; }
   .reco-side .stat::before { height: 2px; }
-  .reco-side .stat .stat-v { font-size: 20px; letter-spacing: -.6px; margin-top: 5px; }
+  .reco-side .stat .stat-v { font-size: 19px; letter-spacing: -.6px; margin-top: 4px; }
   .reco-side .stat .stat-s {
-    font-size: 11px; color: var(--fg-2); margin-top: 5px;
-    line-height: 1.4;
+    font-size: 11px; color: var(--fg-2); margin-top: 4px;
+    line-height: 1.38;
   }
   /* 计算口径说明: 比正文再弱一档, 但不能弱到读不出来 */
   .reco .stat-s .fml {
@@ -207,7 +207,7 @@
   .userchip:hover { border-color: var(--accent); color: var(--accent-hi); }
   .userchip .avatar {
     width: 18px; height: 18px; border-radius: 50%; background: var(--accent);
-    color: #08111f; font-weight: 700; font-size: 10px; display: inline-flex;
+    color: var(--on-accent); font-weight: 700; font-size: 10px; display: inline-flex;
     align-items: center; justify-content: center; text-transform: uppercase;
   }
   .userchip .caret { color: var(--muted); font-size: 9px; }
@@ -285,7 +285,7 @@
   .gform .err { color: var(--bad); font-size: 12px; min-height: 17px; margin-bottom: 6px; }
   .gform button.primary {
     font: inherit; font-size: 13.5px; font-weight: 590; padding: 10px; border-radius: var(--r);
-    border: 1px solid var(--accent); background: var(--accent); color: #08111f;
+    border: 1px solid var(--accent); background: var(--accent); color: var(--on-accent);
     cursor: pointer; width: 100%;
   }
   .gform button.primary:hover { background: var(--accent-hi); border-color: var(--accent-hi); }
@@ -341,7 +341,7 @@
     font: inherit; font-size: 13px; font-weight: 510; padding: 7px 15px; border-radius: var(--r);
     border: 1px solid var(--line-2); background: var(--ov-3); color: var(--fg-2); cursor: pointer;
   }
-  .mbox .row button.primary { background: var(--accent); border-color: var(--accent); color: #08111f; font-weight: 590; }
+  .mbox .row button.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 590; }
   .liother {
     margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line);
     font-size: 12px; color: var(--muted); text-align: center;
@@ -419,19 +419,69 @@
   .seg button:hover { color: var(--fg-2); background: var(--ov-1); }
   .seg button.on { background: var(--accent-dim); color: var(--accent-hi); font-weight: 590; }
 
-  /* ---------------- 成本对比图 ---------------- */
-  .cmp { padding: 0; }
-  .cmp-h {
-    display: flex; align-items: baseline; gap: 10px;
-    padding: 11px 16px 10px; border-bottom: 1px solid var(--line); background: var(--panel-2);
+  /* 快捷粘贴与高频预设胶囊 */
+  .quick-spec { margin-bottom: 10px; }
+  .quick-spec input {
+    width: 100%; padding: 6px 9px; font-size: 12px; font-family: inherit;
+    background: var(--ov-3); color: var(--fg);
+    border: 1px dashed var(--line-2); border-radius: var(--r); outline: none;
+    transition: border-color .15s, background .15s, box-shadow .15s;
   }
-  .cmp-h b { font-size: 11.5px; font-weight: 590; color: var(--fg-2); }
-  .cmp-h span { font-size: 11px; color: var(--muted); }
-  .cmp-rows { padding: 10px 16px 13px; display: flex; flex-direction: column; gap: 5px; }
-  .cmpr { display: grid; grid-template-columns: 210px minmax(0,1fr) 104px; gap: 12px; align-items: center; }
+  .quick-spec input:hover { border-color: var(--line-3); }
+  .quick-spec input:focus {
+    border-style: solid; border-color: var(--accent); background: var(--panel-2);
+    box-shadow: 0 0 0 3px var(--accent-dim);
+  }
+  .quick-spec input::placeholder { color: var(--dim); }
+  .qtip {
+    font-size: 11px; color: var(--good); margin-top: 4px; min-height: 0;
+    line-height: 1.4;
+  }
+  .qtip.err { color: var(--warn); }
+  .qpills {
+    display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px;
+  }
+  .qpill {
+    font: inherit; font-size: 11px; font-weight: 510; padding: 2px 7px;
+    border-radius: 999px; border: 1px solid var(--line);
+    background: var(--ov-3); color: var(--muted); cursor: pointer;
+    line-height: 1.5; transition: border-color .12s, color .12s, background .12s;
+  }
+  .qpill:hover { border-color: var(--line-3); color: var(--fg); background: var(--ov-4); }
+  .qpill.on { border-color: var(--accent); color: var(--accent-hi); background: var(--accent-dim); font-weight: 590; }
+
+  /* ---------------- 合并后的方案速览 (推荐 Top 3 + 成本对比) ---------------- */
+  .insights { padding: 0; overflow: hidden; }
+  .insights-h {
+    display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+    padding: 8px 14px; border-bottom: 1px solid var(--line); background: var(--panel-2);
+  }
+  .insights.collapsed .insights-h { border-bottom: 0; }
+  .insights.collapsed .insights-grid { display: none; }
+  .insights-h b { font-size: 11.5px; font-weight: 590; color: var(--fg-2); }
+  .insights-h span { font-size: 11px; color: var(--muted); }
+  .ins-toggle {
+    margin-left: auto; font: inherit; font-size: 11px; padding: 2px 8px;
+    border-radius: var(--r-sm); border: 1px solid var(--line-2);
+    background: transparent; color: var(--muted); cursor: pointer;
+  }
+  .ins-toggle:hover { color: var(--fg); border-color: var(--accent); background: var(--ov-3); }
+  .insights-grid {
+    display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+    gap: 1px; background: var(--line);
+  }
+  .ins-rec, .ins-cmp { background: var(--panel); min-width: 0; }
+  .ins-cmp { display: flex; flex-direction: column; justify-content: center; }
+  .cmp-rows { padding: 9px 14px 10px; display: flex; flex-direction: column; gap: 6px; }
+  .cmpr {
+    display: grid; grid-template-columns: minmax(90px, 165px) minmax(0,1fr) 92px;
+    gap: 10px; align-items: center; cursor: pointer; padding: 2px 4px;
+    border-radius: var(--r-sm); transition: background .12s;
+  }
+  .cmpr:hover { background: var(--ov-3); }
   .cmpr-n { font-size: 11.5px; color: var(--fg-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .cmpr-n .sub2 { color: var(--muted); font-size: 10.5px; margin-left: 5px; }
-  .cmpr-b { height: 14px; background: var(--ov-2); border-radius: 2px; position: relative; overflow: hidden; }
+  .cmpr-b { height: 12px; background: var(--ov-2); border-radius: 2px; position: relative; overflow: hidden; }
   .cmpr-b i {
     position: absolute; inset: 0 auto 0 0; border-radius: 2px;
     background: var(--accent); opacity: .38; display: block;
@@ -443,18 +493,22 @@
   .cmpr.is-picked .cmpr-b i { background: var(--accent); opacity: 1; }
   .cmpr.is-best.is-picked .cmpr-b i { background: var(--accent); }
   .cmpr-v {
-    text-align: right; font-size: 12px; font-variant-numeric: tabular-nums;
-    color: var(--fg-2); font-weight: 590;
+    text-align: right; font-size: 11.5px; font-variant-numeric: tabular-nums;
+    color: var(--fg-2); font-weight: 590; line-height: 1.25;
   }
   .cmpr.is-best .cmpr-v { color: var(--good); }
   .cmpr.is-picked .cmpr-v { color: var(--accent-hi); }
-  .cmpr-d { font-size: 10.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
-  .cmp-empty { padding: 22px 16px; text-align: center; color: var(--muted); font-size: 12px; }
+  .cmpr-d { font-size: 10px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .cmp-empty { padding: 18px 14px; text-align: center; color: var(--muted); font-size: 12px; }
+
+  @media (max-width: 1120px) {
+    .insights-grid { grid-template-columns: 1fr; }
+  }
 
   /* ---------------- 结果区标题 ---------------- */
   .rescap {
     display: flex; align-items: baseline; gap: 10px;
-    padding: 11px 16px 10px; border-top: 1px solid var(--line); background: var(--panel-2);
+    padding: 9px 14px 8px; border-top: 1px solid var(--line); background: var(--panel-2);
   }
   .rescap b {
     font-size: 11.5px; font-weight: 590; color: var(--fg-2);
@@ -468,33 +522,33 @@
   }
   .res-actions button:hover { border-color: var(--accent); color: var(--accent-hi); }
 
-  /* 推荐渠道卡片 */
-  .rec-panel { padding: 0; }
-  .rec-cards { display: grid; grid-template-columns: repeat(auto-fit,minmax(220px,1fr)); gap: 1px; background: var(--line); }
+  /* 推荐渠道卡片 (紧凑 3 列) */
+  .rec-cards { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 1px; background: var(--line); height: 100%; }
   .rec-cards.single { grid-template-columns: 1fr; }
   .rec-cards.two { grid-template-columns: repeat(2,minmax(0,1fr)); }
   .reccard {
-    min-width: 0; background: var(--panel); border: 0; padding: 14px 15px;
-    text-align: left; color: var(--fg); cursor: pointer;
+    min-width: 0; background: var(--panel); border: 0; padding: 10px 12px;
+    text-align: left; color: var(--fg); cursor: pointer; display: flex; flex-direction: column;
   }
   .reccard:hover { background: var(--panel-2); }
-  .reccard.best { background: linear-gradient(180deg,var(--good-dim),transparent 75%); }
-  .reccard .rr-top { display: flex; align-items: center; gap: 7px; }
+  .reccard.best { background: linear-gradient(180deg,var(--good-dim),transparent 78%); }
+  .reccard.picked { box-shadow: inset 0 2px 0 var(--accent); }
+  .reccard .rr-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
   .reccard .rr-rank {
     font-size: 9.5px; border: 1px solid var(--line2); border-radius: 999px;
-    padding: 1px 7px; color: var(--muted);
+    padding: 0 6px; color: var(--muted); white-space: nowrap;
   }
   .reccard.best .rr-rank { color: var(--good); border-color: var(--good); }
   .reccard .rr-name {
-    display: block; margin-top: 8px; font-weight: 590; font-size: 13px;
+    display: block; margin-top: 6px; font-weight: 590; font-size: 12px;
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
   .reccard .rr-price {
-    display: block; margin-top: 5px; color: var(--good);
-    font: 620 20px var(--mono); font-variant-numeric: tabular-nums;
+    display: block; color: var(--good);
+    font: 620 16px var(--mono); font-variant-numeric: tabular-nums;
   }
-  .reccard .rr-meta { display: block; margin-top: 4px; color: var(--muted); font-size: 11px; line-height: 1.5; }
-  .rec-empty { grid-column: 1/-1; padding: 22px; text-align:center; color:var(--muted); font-size:12px; }
+  .reccard .rr-meta { display: block; margin-top: 3px; color: var(--muted); font-size: 10.5px; line-height: 1.4; }
+  .rec-empty { grid-column: 1/-1; padding: 18px; text-align:center; color:var(--muted); font-size:12px; }
 
   /* 结果卡 (顶线语义在 ui-common 的 .stat::before) */
   /* 中文标题不要 uppercase / 字距, 否则发虚 */
@@ -509,15 +563,15 @@
   /* 主指标卡: 比其它卡大一档, 数字再大一档 —— 视线要有落点。
      五张一样的卡平铺过去就没有重点, 看着像老式报表。 */
   .stats.cols-5 { grid-template-columns: 1.75fr 1.15fr 1fr 1fr 1fr; }
-  .stat.hero { padding: 16px 20px 17px; }
+  .stat.hero { padding: 13px 18px 14px; }
   .stat.hero .stat-k { font-size: 11.5px; }
   .stat.hero .stat-v {
-    font-size: 34px; font-weight: 540; letter-spacing: -1.6px;
-    margin-top: 7px; line-height: 1;
+    font-size: 30px; font-weight: 540; letter-spacing: -1.4px;
+    margin-top: 6px; line-height: 1;
     /* 极淡的辉光 —— 一点点就够, 太亮就俗了 */
     text-shadow: 0 0 28px var(--good-dim);
   }
-  .stat.hero .stat-s { font-size: 12px; margin-top: 7px; }
+  .stat.hero .stat-s { font-size: 11.5px; margin-top: 6px; }
   /* 主卡右上角一抹极淡的光 */
   .stat.hero::after {
     content: ""; position: absolute; right: -40px; top: -60px;
@@ -536,38 +590,88 @@
   @keyframes flashna { 0%,100% { background: transparent; } 30% { background: var(--bad-dim); } }
   tr.flash-na td { animation: flashna .7s ease-out; }
 
+  /* ---------------- 右侧渠道详情抽屉 ---------------- */
+  .drawer-backdrop {
+    position: fixed; inset: 0; z-index: 75;
+    background: var(--scrim); backdrop-filter: blur(2px);
+    opacity: 0; transition: opacity .18s ease;
+  }
+  .drawer-backdrop.open { opacity: 1; }
+  .drawer-backdrop[hidden] { display: none !important; }
+  .pick-drawer {
+    position: fixed; top: 0; right: 0; bottom: 0; z-index: 80;
+    width: min(440px, 94vw); background: var(--panel);
+    border-left: 1px solid var(--line-2);
+    box-shadow: -18px 0 48px -12px var(--shadow-deep);
+    display: flex; flex-direction: column;
+    transform: translateX(102%); transition: transform .22s cubic-bezier(.22,.9,.28,1);
+    overflow: hidden;
+  }
+  .pick-drawer.open { transform: translateX(0); }
+  .pick-drawer[hidden] { display: none !important; }
   .pickline {
-    margin: 0; padding: 13px 16px 14px; background: var(--panel);
-    border-top: 1px solid var(--line); font-size: 13px;
+    margin: 0; padding: 18px 20px 22px; background: var(--panel);
+    font-size: 13px; overflow-y: auto; flex: 1; display: flex; flex-direction: column;
   }
-  .pickline .phead { display: flex; align-items: baseline; gap: 9px; flex-wrap: wrap; }
-  .pickline .phead b {
-    color: var(--accent-hi); font-size: 18px; font-weight: 590;
-    font-variant-numeric: tabular-nums; letter-spacing: -.3px;
+  .pickline .phead { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
+  .pickline .phead .pclose {
+    margin-left: auto; width: 28px; height: 28px; padding: 0; border-radius: var(--r);
+    border: 1px solid var(--line-2); background: var(--ov-3); color: var(--muted);
+    display: inline-grid; place-items: center; font-size: 13px; cursor: pointer;
   }
-  .pickline .phead .who { color: var(--fg); font-weight: 590; }
-  .pickline .phint { color: var(--muted); font-size: 12px; margin-top: 4px; }
+  .pickline .phead .pclose:hover { color: var(--fg); background: var(--ov-4); }
+  .pickline .pprice-row { display: flex; align-items: baseline; gap: 12px; margin-top: 12px; flex-wrap: wrap; }
+  .pickline .pprice-row b {
+    color: var(--accent-hi); font-size: 26px; font-weight: 600;
+    font-variant-numeric: tabular-nums; letter-spacing: -.6px;
+  }
+  .pickline .phead .who { color: var(--fg); font-size: 15px; font-weight: 620; }
+  .pickline .phint { color: var(--muted); font-size: 12px; margin-top: 6px; line-height: 1.55; }
   .pickline .pdiff { font-size: 12.5px; margin-top: 6px; }
   .pickline .pdiff .up { color: var(--warn); }
   .pickline .pdiff .dn { color: var(--good); }
+  /* 成本结构比例条 */
+  .pbar-break { margin-top: 12px; }
+  .pbar-track {
+    height: 7px; border-radius: 4px; overflow: hidden; display: flex; gap: 1px;
+    background: var(--ov-3);
+  }
+  .pbar-track i { display: block; height: 100%; }
+  .pbar-track i.b-frt { background: var(--accent); }
+  .pbar-track i.b-fee { background: var(--violet); }
+  .pbar-track i.b-sur { background: var(--warn); }
+  .pbar-track i.b-buy { background: var(--dim); }
+  .pbar-legend {
+    display: flex; flex-wrap: wrap; gap: 8px 12px; margin-top: 6px;
+    font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums;
+  }
+  .pbar-legend span { display: inline-flex; align-items: center; gap: 5px; }
+  .pbar-legend em { width: 7px; height: 7px; border-radius: 2px; display: inline-block; font-style: normal; }
   .pickline .pgrid {
-    display: grid; grid-template-columns: repeat(auto-fit, minmax(104px, 1fr));
-    gap: 1px; margin-top: 11px; background: var(--line);
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1px; margin-top: 12px; background: var(--line);
     border: 1px solid var(--line); border-radius: var(--r); overflow: hidden;
   }
-  .pickline .pgrid > div { background: var(--panel-2); padding: 7px 10px; }
+  .pickline .pgrid > div { background: var(--panel-2); padding: 8px 11px; }
   .pickline .pgrid span {
-    display: block; color: var(--dim); font-size: 10px; letter-spacing: .3px; text-transform: uppercase;
+    display: block; color: var(--dim); font-size: 10px; letter-spacing: .2px;
   }
   .pickline .pgrid b { font-size: 13.5px; font-weight: 590; font-variant-numeric: tabular-nums; }
-  .pickline .pacts { margin-top: 11px; display: flex; gap: 8px; flex-wrap: wrap; }
-  .pickline button {
-    font: inherit; font-size: 12.5px; font-weight: 510; padding: 5px 12px; border-radius: var(--r);
+  .pickline .pacts {
+    margin-top: auto; padding-top: 14px; border-top: 1px solid var(--line);
+    display: flex; gap: 8px; flex-wrap: wrap;
+  }
+  .pickline .pacts button {
+    font: inherit; font-size: 12.5px; font-weight: 560; padding: 7px 12px; border-radius: var(--r);
     border: 1px solid var(--accent); background: var(--accent-dim); color: var(--accent-hi); cursor: pointer;
   }
-  .pickline button:hover { background: var(--accent-dim); }
-  .pickline button.ghost { border-color: var(--line-2); color: var(--muted); background: transparent; }
-  .pickline button.ghost:hover { background: var(--ov-4); color: var(--fg); }
+  .pickline .pacts button.primary {
+    background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600;
+  }
+  .pickline .pacts button.primary:hover { background: var(--accent-hi); border-color: var(--accent-hi); }
+  .pickline .pacts button:hover { background: var(--accent-dim); }
+  .pickline .pacts button.ghost { border-color: var(--line-2); color: var(--muted); background: transparent; }
+  .pickline .pacts button.ghost:hover { background: var(--ov-4); color: var(--fg); }
 
   /* ---------------- 工具条 ---------------- */
   .toolbar {
@@ -1247,6 +1351,45 @@
   /* 整列无值的列 (分区 / 附加费) 自动隐藏 */
   table.no-zone th:nth-child(2), table.no-zone td:nth-child(2) { display: none; }
   table.no-sur  th:nth-child(7), table.no-sur  td:nth-child(7) { display: none; }
+  /* 精简列模式: 隐藏低频列 (体积除数 / 挂号费 / 附加费 / 尺寸限制), 点行看抽屉完整明细 */
+  table.compact-cols { min-width: 780px; }
+  table.compact-cols th:nth-child(4), table.compact-cols td:nth-child(4),
+  table.compact-cols th:nth-child(6), table.compact-cols td:nth-child(6),
+  table.compact-cols th:nth-child(7), table.compact-cols td:nth-child(7),
+  table.compact-cols th:nth-child(13), table.compact-cols td:nth-child(13) { display: none; }
+
+  /* 冻结首列 (渠道): 横向滚动时不丢渠道名 */
+  .tablewrap th:first-child,
+  .tablewrap td:first-child {
+    position: sticky; left: 0; z-index: 2;
+    background: var(--panel);
+    box-shadow: 8px 0 12px -10px var(--shadow);
+  }
+  .tablewrap thead th:first-child {
+    z-index: 6; background: var(--panel-2);
+  }
+  .tablewrap tbody tr:hover td:first-child { background: var(--panel-2); }
+  .tablewrap tbody tr.best td:first-child {
+    background: color-mix(in srgb, var(--good) 12%, var(--panel));
+    box-shadow: inset 3px 0 0 var(--good), 8px 0 12px -10px var(--shadow);
+  }
+  .tablewrap tbody tr.picked td:first-child {
+    background: color-mix(in srgb, var(--accent) 14%, var(--panel)) !important;
+    box-shadow: inset 4px 0 0 var(--accent), 8px 0 12px -10px var(--shadow);
+  }
+
+  /* 可点击排序表头 */
+  .tablewrap thead th.sortable { cursor: pointer; user-select: none; }
+  .tablewrap thead th.sortable:hover { color: var(--fg); }
+  .tablewrap thead th.sortable .sarrow {
+    display: inline-block; margin-left: 3px; font-size: 10px;
+    color: var(--dim); opacity: .7;
+  }
+  .tablewrap thead th.sortable.sort-on { color: var(--accent-hi); }
+  .tablewrap thead th.sortable.sort-on .sarrow { color: var(--accent-hi); opacity: 1; }
+
+  /* 可点击行手势提示 */
+  tbody tr.pickable { cursor: pointer; }
 
   /* 表头币种标注: 比主标题小一号、暗一点, 不抢但读得到 */
   th .u { font-weight: 400; color: var(--dim); font-size: 9.5px; letter-spacing: 0; text-transform: none; }
@@ -1306,13 +1449,6 @@
   </button>
   <button class="loginbtn" id="loginbtn">登录</button>
 </header>
-
-<div class="workspace-status" id="workspaceStatus" hidden>
-  <span><i></i>当前工作区 <b id="wsScope">—</b></span>
-  <span>价格表 <b id="wsRev">—</b></span>
-  <span>更新于 <b id="wsUpdated">—</b></span>
-  <span class="ws-permission" id="wsPermission">—</span>
-</div>
 
 <!-- 登录墙: 未登录时挡住计算区。
      原来要点「登录」再弹一次窗, 两步; 现在表单直接放在墙上。
@@ -1428,10 +1564,17 @@
   <div class="grp">
     <div class="grp-h"><i>01</i><b>货物</b></div>
     <div class="grp-b">
+      <div class="quick-spec">
+        <input id="quickSpec" type="text" autocomplete="off"
+               placeholder="快捷粘贴，如 30*20*15 1.8kg 美国 带电"
+               aria-label="快捷粘贴规格">
+        <div id="quickTip" class="qtip" aria-live="polite"></div>
+      </div>
       <div class="inputs">
         <div class="field wide">
           <label for="country">国家 / 地区</label>
           <select id="country"></select>
+          <div class="qpills" id="hotCountries" aria-label="常用国家快捷切换"></div>
         </div>
         <div class="field">
           <label for="kg">重量 (kg)</label>
@@ -1448,6 +1591,15 @@
         <div class="field">
           <label for="H">高 (cm)</label>
           <input id="H" class="num" type="number" min="0" step="1" value="15">
+        </div>
+        <div class="field wide" style="margin-top:-2px">
+          <div class="qpills" id="weightPresets" aria-label="常用重量快捷选择">
+            <button type="button" class="qpill" data-kg="0.5">0.5kg</button>
+            <button type="button" class="qpill" data-kg="1">1kg</button>
+            <button type="button" class="qpill" data-kg="2">2kg</button>
+            <button type="button" class="qpill" data-kg="5">5kg</button>
+            <button type="button" class="qpill" data-kg="10">10kg</button>
+          </div>
         </div>
         <div class="field">
           <label>属性</label>
@@ -1489,6 +1641,15 @@
           <label for="extra">成本加成系数</label>
           <input id="extra" class="num" type="number" min="0.1" max="2" step="0.01" value="0.85">
         </div>
+        <div class="field wide" style="margin-top:-2px">
+          <div class="qpills" id="marginPresets" aria-label="常用目标利润率">
+            <button type="button" class="qpill" data-margin="0.25">25%</button>
+            <button type="button" class="qpill" data-margin="0.3">30%</button>
+            <button type="button" class="qpill" data-margin="0.35">35%</button>
+            <button type="button" class="qpill" data-margin="0.4">40%</button>
+            <button type="button" class="qpill" data-margin="0.45">45%</button>
+          </div>
+        </div>
         <div class="field wide">
           <label for="fx">汇率 (1 外币 = ? 元)</label>
           <input id="fx" class="num" type="number" min="0.0001" step="0.01" placeholder="如 6.69">
@@ -1499,20 +1660,17 @@
   </div>
 
   </div><!-- /panel 参数区 -->
-
-  <div class="panel respanel">
   <div class="bestline" id="best" hidden></div>
-  <div class="pickline" id="pick" hidden></div>
-  </div>
  </aside>
 
  <section class="main">
   <div class="panel">
   <!-- 结果卡片 (JS 填充) -->
   <div class="rescap">
-    <b>结果</b><span>改上面任一参数即时重算 · 下方表格按定价成本升序</span>
+    <b>结果</b><span>改任一参数即时重算 · 点渠道行查看拆解与报价话术</span>
     <span class="res-actions">
       <button id="copySummary">复制摘要</button>
+      <button id="exportCsv">导出 CSV</button>
       <button id="shareQuote">分享参数</button>
       <button id="saveQuote">保存报价</button>
       <button id="openHistory">历史</button>
@@ -1561,18 +1719,16 @@
   </div>
   </div>
 
-  <div class="panel rec-panel">
-    <div class="cmp-h"><b>推荐渠道</b><span>按当前包裹和财务参数，优先展示成本最低的可发渠道</span></div>
-    <div class="rec-cards" id="recCards"></div>
-  </div>
-
-  <!-- 成本对比: 把各渠道的定价成本画成横向条, 一眼看出谁便宜、差距多大 -->
-  <div class="panel cmp">
-    <div class="cmp-h">
-      <b>成本对比</b>
-      <span id="cmpNote">按定价成本从低到高, 条长按比例</span>
+  <div class="panel insights" id="insightsPanel">
+    <div class="insights-h">
+      <b>方案速览</b>
+      <span id="cmpNote">按定价成本从低到高 · 点卡片或对比条可看拆解</span>
+      <button type="button" class="ins-toggle" id="toggleInsights">收起</button>
     </div>
-    <div id="cmpRows" class="cmp-rows"></div>
+    <div class="insights-grid">
+      <div class="ins-rec"><div class="rec-cards" id="recCards"></div></div>
+      <div class="ins-cmp"><div id="cmpRows" class="cmp-rows"></div></div>
+    </div>
   </div>
 
   <div class="toolbar">
@@ -1583,9 +1739,14 @@
   <select id="fSort" aria-label="排序">
     <option value="cost-asc">成本从低到高</option>
     <option value="cost-desc">成本从高到低</option>
+    <option value="sell-asc">售价从低到高</option>
+    <option value="profit-desc">毛利从高到低</option>
+    <option value="lead-asc">时效从快到慢</option>
+    <option value="weight-asc">计费重从轻到重</option>
     <option value="name">渠道名称</option>
   </select>
   <label title="不可发 = 超尺寸/超重/属性不符等被规则挡掉的渠道"><input type="checkbox" id="onlyavail" checked> 只显示可发的</label>
+  <label title="隐藏体积除数、挂号费、附加费和限制说明，窄屏免横向滚动"><input type="checkbox" id="compactCols"> 精简列</label>
   <button id="resetFilters" class="ghost small">重置筛选</button>
   <span class="count" id="count"></span>
   <span class="grow"></span>
@@ -1595,18 +1756,18 @@
   <table>
     <thead>
       <tr>
-        <th>渠道</th>
+        <th class="sortable" data-sort="name">渠道<span class="sarrow">↕</span></th>
         <th>分区</th>
-        <th style="text-align:right">计费重</th>
+        <th class="num sortable" data-sort="weight" style="text-align:right">计费重<span class="sarrow">↕</span></th>
         <th style="text-align:right">体积除数</th>
-        <th style="text-align:right">运费 <span class="u">¥/kg</span></th>
+        <th class="num sortable" data-sort="freight" style="text-align:right">运费 <span class="u">¥</span><span class="sarrow">↕</span></th>
         <th style="text-align:right">挂号费 <span class="u">¥</span></th>
         <th style="text-align:right">附加费</th>
-        <th style="text-align:right">定价成本 <span class="u">¥</span></th>
-        <th style="text-align:right">售价 <span class="u">¥</span></th>
+        <th class="num sortable" data-sort="cost" style="text-align:right">定价成本 <span class="u">¥</span><span class="sarrow">↕</span></th>
+        <th class="num sortable" data-sort="sell" style="text-align:right">售价 <span class="u">¥</span><span class="sarrow">↕</span></th>
         <th style="text-align:right" id="thLocal">当地售价</th>
-        <th style="text-align:right">毛利 <span class="u">¥</span></th>
-        <th>时效</th>
+        <th class="num sortable" data-sort="profit" style="text-align:right">毛利 <span class="u">¥</span><span class="sarrow">↕</span></th>
+        <th class="sortable" data-sort="lead">时效<span class="sarrow">↕</span></th>
         <th>尺寸限制 / 说明</th>
       </tr>
     </thead>
@@ -1617,6 +1778,12 @@
 
  </section>
 </div><!-- /workbench -->
+
+<!-- 右侧渠道详情抽屉 -->
+<div class="drawer-backdrop" id="pickBackdrop" hidden></div>
+<aside class="pick-drawer" id="pickDrawer" hidden role="dialog" aria-label="渠道报价详情">
+  <div class="pickline" id="pick"></div>
+</aside>
 
 <div class="syncbar"><span id="sync" class="sync">…</span></div>
 
@@ -1851,6 +2018,7 @@ function refreshCountryAndChannelFilters() {
       sel.appendChild(option);
     }
     if (DATA.countries.some(c => c.name === prev)) sel.value = prev;
+    renderHotCountries();
   }
   const channelFilter = $('fChannel');
   if (channelFilter) {
@@ -1946,7 +2114,7 @@ async function refreshLoginState() {
     } else {
       CURRENT_USER = ''; CURRENT_ROLE = ''; CURRENT_SCOPE = '';
       CURRENT_MUST_CHANGE = false;
-      $('workspaceStatus').hidden = true;
+      if ($('workspaceStatus')) $('workspaceStatus').hidden = true;
       if ($('gLoginFields')) $('gLoginFields').hidden = false;
       if ($('gAdminNoData')) $('gAdminNoData').hidden = true;
       if ($('gUserNoData')) $('gUserNoData').hidden = true;
@@ -1955,13 +2123,22 @@ async function refreshLoginState() {
     }
   } catch (e) {
     CURRENT_USER = ''; CURRENT_ROLE = ''; CURRENT_SCOPE = '';
-    $('workspaceStatus').hidden = true;
+    if ($('workspaceStatus')) $('workspaceStatus').hidden = true;
     menu.style.display = 'none';
     btn.style.display = 'inline-block';
   }
 }
 
 function updateWorkspaceStatus(j) {
+  const b = $('scopeBadge');
+  if (b && j) {
+    const revStr = DATA_REV ? 'v' + DATA_REV : '未导入';
+    const updStr = DATA_UPDATED ? new Date(DATA_UPDATED).toLocaleString('zh-CN') : '—';
+    const perm = j.mustChangePassword
+      ? '待修改密码'
+      : (j.role === 'admin' ? '管理员 · 可编辑' : '普通用户 · 只读');
+    b.title = `工作区：${j.dataScope || DATA_SCOPE || j.user || '—'} · 价格表 ${revStr} · 更新于 ${updStr} · ${perm}`;
+  }
   const box = $('workspaceStatus');
   if (!box) return;
   box.hidden = false;
@@ -2094,7 +2271,10 @@ document.addEventListener('click', (e) => {
   if (um && !um.contains(e.target)) closeUserMenu();
 });
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape') { closeUserMenu(); closeLoginModal(); closeHistory(); closeForcePassword(); }
+  if (e.key === 'Escape') {
+    closeUserMenu(); closeLoginModal(); closeHistory(); closeForcePassword();
+    if (PICKED) { PICKED = null; render(); }
+  }
 });
 
 function flashSync() {
@@ -2197,6 +2377,169 @@ let PICKED = null;
 
 // 运输方式筛选: 全部 / 空运 / 海运
 let TRANS = 'all';
+// 表格排序状态 (支持表头点击与下拉同步)
+let SORT_COL = 'cost';
+let SORT_DIR = 'asc';
+let LAST_VISIBLE_LIST = [];
+
+function leadSortVal(lead) {
+  const s = String(lead == null ? '' : lead).trim();
+  if (!s) return 9999;
+  const m = s.match(/(\d+)\s*[-~–—至]\s*(\d+)/);
+  if (m) return (Number(m[1]) + Number(m[2])) / 2;
+  const m1 = s.match(/(\d+)/);
+  return m1 ? Number(m1[1]) : 9999;
+}
+
+const COUNTRY_ALIASES = {
+  'us': '美国', 'usa': '美国', 'america': '美国', '美国': '美国',
+  'uk': '英国', 'gb': '英国', '英国': '英国',
+  'de': '德国', 'germany': '德国', '德国': '德国',
+  'au': '澳大利亚', 'aus': '澳大利亚', '澳洲': '澳大利亚', '澳大利亚': '澳大利亚',
+  'ca': '加拿大', 'can': '加拿大', '加拿大': '加拿大',
+  'fr': '法国', '法国': '法国',
+  'it': '意大利', '意大利': '意大利',
+  'es': '西班牙', '西班牙': '西班牙',
+  'jp': '日本', '日本': '日本',
+  'mx': '墨西哥', '墨西哥': '墨西哥',
+  'be': '比利时', '比利时': '比利时',
+  'pl': '波兰', '波兰': '波兰',
+  'se': '瑞典', '瑞典': '瑞典',
+  'ie': '爱尔兰', '爱尔兰': '爱尔兰',
+  'sa': '沙特阿拉伯', '沙特阿拉伯': '沙特阿拉伯',
+  'ae': '阿联酋', 'uae': '阿联酋', '阿联酋': '阿联酋',
+};
+
+/** 快捷解析客户发来的规格文本，例如 "30*20*15 1.8kg 美国 带电" */
+function parseQuickSpec(raw) {
+  const text = String(raw || '').trim();
+  if (!text) return null;
+  const parsed = {};
+  let dimM = text.match(/(\d+(?:\.\d+)?)\s*[*xX×\/]\s*(\d+(?:\.\d+)?)\s*[*xX×\/]\s*(\d+(?:\.\d+)?)/);
+  if (!dimM) {
+    const lM = text.match(/长\s*[:：]?\s*(\d+(?:\.\d+)?)/);
+    const wM = text.match(/宽\s*[:：]?\s*(\d+(?:\.\d+)?)/);
+    const hM = text.match(/高\s*[:：]?\s*(\d+(?:\.\d+)?)/);
+    if (lM && wM && hM) dimM = [null, lM[1], wM[1], hM[1]];
+  }
+  if (dimM) {
+    parsed.L = Number(dimM[1]);
+    parsed.W = Number(dimM[2]);
+    parsed.H = Number(dimM[3]);
+  }
+  const kgM = text.match(/(\d+(?:\.\d+)?)\s*(kg|kgs|公斤|千克)\b/i);
+  const gM = !kgM && text.match(/(\d+(?:\.\d+)?)\s*(g|克)\b/i);
+  if (kgM) parsed.kg = Math.round(Number(kgM[1]) * 1000) / 1000;
+  else if (gM) parsed.kg = Math.round((Number(gM[1]) / 1000) * 1000) / 1000;
+  if (/带电|电池|含电|内电/.test(text)) parsed.attr = '带电';
+  else if (/普货/.test(text)) parsed.attr = '普货';
+  if (DATA && Array.isArray(DATA.countries)) {
+    const availNames = new Set(DATA.countries.map(c => c.name));
+    const tokens = text.split(/[\s,，;；]+/);
+    for (const tk of tokens) {
+      const hit = COUNTRY_ALIASES[tk.toLowerCase()];
+      if (hit && availNames.has(hit)) { parsed.country = hit; break; }
+    }
+    if (!parsed.country) {
+      for (const c of DATA.countries) {
+        if (c.name && text.includes(c.name)) { parsed.country = c.name; break; }
+      }
+    }
+  }
+  return Object.keys(parsed).length ? parsed : null;
+}
+
+function applyQuickSpec(raw, clearInput) {
+  const tip = $('quickTip');
+  const parsed = parseQuickSpec(raw);
+  if (!parsed) {
+    if (tip && String(raw || '').trim()) {
+      tip.className = 'qtip err';
+      tip.textContent = '未识别到尺寸/重量，示例：30*20*15 1.8kg 美国';
+    }
+    return false;
+  }
+  const summary = [];
+  if (parsed.country) {
+    $('country').value = parsed.country;
+    const ref = FX_REF[parsed.country];
+    $('fx').value = ref ? ref : '';
+    summary.push(parsed.country);
+  }
+  if (parsed.L != null) {
+    $('L').value = parsed.L;
+    $('W').value = parsed.W;
+    $('H').value = parsed.H;
+    summary.push(`${parsed.L}×${parsed.W}×${parsed.H}cm`);
+  }
+  if (parsed.kg != null) {
+    $('kg').value = parsed.kg;
+    summary.push(`${parsed.kg}kg`);
+  }
+  if (parsed.attr) {
+    ATTR = parsed.attr;
+    for (const x of $('attr').children) x.classList.toggle('on', x.dataset.v === ATTR);
+    summary.push(parsed.attr);
+  }
+  if (clearInput && $('quickSpec')) $('quickSpec').value = '';
+  if (tip) {
+    tip.className = 'qtip';
+    tip.textContent = '已填入：' + summary.join(' · ');
+    clearTimeout(applyQuickSpec._t);
+    applyQuickSpec._t = setTimeout(() => { if (tip) tip.textContent = ''; }, 3200);
+  }
+  render();
+  return true;
+}
+
+function renderHotCountries() {
+  const box = $('hotCountries');
+  if (!box || !DATA || !Array.isArray(DATA.countries)) return;
+  const preferred = ['美国', '英国', '德国', '澳大利亚', '加拿大'];
+  const names = DATA.countries.map(c => c.name);
+  const picks = [];
+  for (const p of preferred) if (names.includes(p)) picks.push(p);
+  for (const n of names) {
+    if (picks.length >= 5) break;
+    if (!picks.includes(n)) picks.push(n);
+  }
+  const cur = $('country')?.value || '';
+  box.innerHTML = picks.map(c =>
+    `<button type="button" class="qpill${c === cur ? ' on' : ''}" data-country="${esc(c)}">${esc(c)}</button>`
+  ).join('');
+  box.querySelectorAll('[data-country]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const val = btn.dataset.country;
+      if ($('country').value === val) return;
+      $('country').value = val;
+      const ref = FX_REF[val];
+      $('fx').value = ref ? ref : '';
+      PICKED = null;
+      render();
+    });
+  });
+}
+
+function syncPresetPills() {
+  const curCountry = $('country')?.value || '';
+  const hc = $('hotCountries');
+  if (hc) {
+    hc.querySelectorAll('[data-country]').forEach(b =>
+      b.classList.toggle('on', b.dataset.country === curCountry));
+  }
+  const curKg = Number($('kg')?.value);
+  const wp = $('weightPresets');
+  if (wp) {
+    wp.querySelectorAll('[data-kg]').forEach(b =>
+      b.classList.toggle('on', Math.abs(Number(b.dataset.kg) - curKg) < 1e-6));
+  }
+  const curMargin = Number($('margin')?.value);
+  const mp = $('marginPresets');
+  if (mp) {
+    mp.querySelectorAll('[data-margin]').forEach(b =>
+      b.classList.toggle('on', Math.abs(Number(b.dataset.margin) - curMargin) < 1e-6));
+  }
+}
 
 /**
  * 按报价表的「参考时效」判定运输方式。
@@ -2311,13 +2654,14 @@ function renderCmp(res, list, best) {
   // 所以把区间压缩到 30%~100%: 最便宜的满格, 最贵的只有三成, 差距一眼能看出来。
   const span = Math.max(hi - lo, 1e-6);
   let html = '';
-  for (const r of top) {
+  for (let idx = 0; idx < top.length; idx++) {
+    const r = top[idx];
     const rel = (r.total - lo) / span;          // 0 = 最便宜, 1 = 最贵
     const w = 100 - 70 * rel;                     // 100 → 30
     const isBest = best ? (rowKey(r) === rowKey(best)) : r.isBest;
     const isPicked = PICKED === rowKey(r);
     const diff = lo > 0 ? (r.total - lo) / lo * 100 : 0;
-    html += '<div class="cmpr' + (isBest ? ' is-best' : '') + (isPicked ? ' is-picked' : '') + '">' +
+    html += '<div class="cmpr' + (isBest ? ' is-best' : '') + (isPicked ? ' is-picked' : '') + '" data-cmp="' + idx + '" title="点击查看渠道拆解">' +
       '<div class="cmpr-n" title="' + esc(r.sheet) + '">' + esc(r.sheet) +
         (r.line && r.line !== '-' ? '<span class="sub2">' + esc(r.line) + '</span>' : '') + '</div>' +
       '<div class="cmpr-b"><i style="width:' + w.toFixed(2) + '%"></i></div>' +
@@ -2326,6 +2670,14 @@ function renderCmp(res, list, best) {
       '</div></div>';
   }
   box.innerHTML = html;
+  box.querySelectorAll('[data-cmp]').forEach(el => {
+    el.addEventListener('click', () => {
+      const r = top[Number(el.dataset.cmp)];
+      if (!r) return;
+      PICKED = rowKey(r);
+      render();
+    });
+  });
 }
 
 function blockedReason(r) {
@@ -2351,13 +2703,14 @@ function renderRecommendations(res, best, inp) {
   box.className = 'rec-cards ' + (available.length === 1 ? 'single' : available.length === 2 ? 'two' : '');
   box.innerHTML = available.map((r, i) => {
     const diff = best && r !== best && best.total > 0
-      ? `比最低 +¥${fmt(r.total - best.total)} (+${((r.total - best.total) / best.total * 100).toFixed(1)}%)`
-      : (i === 0 ? '当前成本最低' : '');
-    return `<button class="reccard${i === 0 ? ' best' : ''}" data-rec="${i}">
+      ? `+¥${fmt(r.total - best.total)} (+${((r.total - best.total) / best.total * 100).toFixed(1)}%)`
+      : (i === 0 ? '当前最低' : '');
+    const isPicked = PICKED === rowKey(r);
+    return `<button class="reccard${i === 0 ? ' best' : ''}${isPicked ? ' picked' : ''}" data-rec="${i}">
       <span class="rr-top"><span class="rr-rank">${i === 0 ? '推荐' : '备选 ' + i}</span>
         <span class="rr-price">¥${fmt(r.total)}</span></span>
-      <span class="rr-name">${esc(r.sheet)}${r.line && r.line !== '-' ? ' · ' + esc(r.line) : ''}</span>
-      <span class="rr-meta">${esc(diff)} · 建议报价 ¥${fmt(r.sells.custom)}${r.lead ? ' · ' + esc(leadText(r.lead)) : ''}</span>
+      <span class="rr-name" title="${esc(r.sheet)}">${esc(r.sheet)}${r.line && r.line !== '-' ? ' · ' + esc(r.line) : ''}</span>
+      <span class="rr-meta">${esc(diff)} · 报价 ¥${fmt(r.sells.custom)}${r.lead ? ' · ' + esc(leadText(r.lead)) : ''}</span>
     </button>`;
   }).join('');
   box.querySelectorAll('[data-rec]').forEach(el => {
@@ -2366,7 +2719,6 @@ function renderRecommendations(res, best, inp) {
       if (!r) return;
       PICKED = rowKey(r);
       render();
-      document.querySelector('.tablewrap')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     });
   });
 }
@@ -2486,22 +2838,36 @@ function render() {
   if (onlyAvail) list = list.filter(r => r.matched && !r.blocked);
   // 运输方式: 按报价表时效分海运/空运 (没写时效的算空运)
   if (TRANS !== 'all') list = list.filter(r => (TRANS === 'sea') === isSeaLead(r.lead));
+  syncPresetPills();
+
   const fChannel = $('fChannel')?.value || '';
   const fMin = Number($('fMin')?.value || 0);
   const fMax = Number($('fMax')?.value || 0);
   if (fChannel) list = list.filter(r => String(r.sheet) === fChannel);
   if (fMin > 0) list = list.filter(r => r.matched && !r.blocked && r.total >= fMin);
   if (fMax > 0) list = list.filter(r => r.matched && !r.blocked && r.total <= fMax);
-  const sortMode = $('fSort')?.value || 'cost-asc';
-  if (sortMode === 'name') {
-    list.sort((a, b) => String(a.sheet).localeCompare(String(b.sheet), 'zh-CN'));
-  } else if (sortMode === 'cost-desc') {
-    list.sort((a, b) => {
-      const aOk = a.matched && !a.blocked, bOk = b.matched && !b.blocked;
-      if (aOk !== bOk) return aOk ? -1 : 1;
-      return aOk ? b.total - a.total : String(a.sheet).localeCompare(String(b.sheet));
-    });
-  }
+
+  const dirMul = SORT_DIR === 'desc' ? -1 : 1;
+  list.sort((a, b) => {
+    if (SORT_COL === 'name') {
+      return dirMul * String(a.sheet).localeCompare(String(b.sheet), 'zh-CN');
+    }
+    const aOk = a.matched && !a.blocked, bOk = b.matched && !b.blocked;
+    if (aOk !== bOk) return aOk ? -1 : 1;
+    if (!aOk) return String(a.sheet).localeCompare(String(b.sheet), 'zh-CN');
+    let va = 0, vb = 0;
+    if (SORT_COL === 'cost') { va = a.total; vb = b.total; }
+    else if (SORT_COL === 'sell') { va = a.sells.custom; vb = b.sells.custom; }
+    else if (SORT_COL === 'profit') { va = a.profit; vb = b.profit; }
+    else if (SORT_COL === 'freight') { va = a.freight; vb = b.freight; }
+    else if (SORT_COL === 'weight') { va = a.chargeKg; vb = b.chargeKg; }
+    else if (SORT_COL === 'lead') { va = leadSortVal(a.lead); vb = leadSortVal(b.lead); }
+    else { va = a.total; vb = b.total; }
+    if (va !== vb) return dirMul * (va - vb);
+    return a.total - b.total;
+  });
+  LAST_VISIBLE_LIST = list;
+  updateSortIndicators();
 
   // 价格条刻度: 用全部结果的最便宜/最贵定标, 搜索筛选时不跳动
   const totals = res.rows.filter(x => x.matched && !x.blocked).map(x => x.total);
@@ -2599,6 +2965,7 @@ function render() {
   if (tbl) {
     tbl.classList.toggle('no-zone', !hasZone);
     tbl.classList.toggle('no-sur', !hasSur);
+    tbl.classList.toggle('compact-cols', !!($('compactCols') && $('compactCols').checked));
   }
   $('empty').hidden = list.length > 0;
   const totalGroups = (DATA.meta && DATA.meta.groups) || 0;
@@ -2644,14 +3011,61 @@ function rowKey(r) {
   return [r.sheet, r.country || '', r.zone || '-', r.line || '-', r.attr || '', r.mode || ''].join('|');
 }
 
-/** 渲染「已选渠道」面板 */
+/** 同步表头排序箭头与 #fSort 下拉 */
+function updateSortIndicators() {
+  document.querySelectorAll('.tablewrap thead th.sortable').forEach(th => {
+    const col = th.dataset.sort;
+    const on = col === SORT_COL;
+    th.classList.toggle('sort-on', on);
+    const ar = th.querySelector('.sarrow');
+    if (ar) ar.textContent = on ? (SORT_DIR === 'asc' ? '↑' : '↓') : '↕';
+  });
+  const sel = $('fSort');
+  if (sel) {
+    const val = SORT_COL === 'name' ? 'name' : `${SORT_COL}-${SORT_DIR}`;
+    if ([...sel.options].some(o => o.value === val)) sel.value = val;
+  }
+}
+
+/** 打开/关闭右侧渠道详情抽屉 */
+function setPickDrawerOpen(open) {
+  const drawer = $('pickDrawer');
+  const bd = $('pickBackdrop');
+  if (!drawer || !bd) return;
+  if (open) {
+    drawer.hidden = false;
+    bd.hidden = false;
+    requestAnimationFrame(() => {
+      drawer.classList.add('open');
+      bd.classList.add('open');
+    });
+  } else {
+    drawer.classList.remove('open');
+    bd.classList.remove('open');
+    setTimeout(() => {
+      if (!PICKED) {
+        drawer.hidden = true;
+        bd.hidden = true;
+      }
+    }, 200);
+  }
+}
+
+/** 渲染「已选渠道」右侧抽屉 */
 function renderPick(list, allRows, best, inp) {
   const box = $('pick');
-  if (!PICKED) { box.hidden = true; box.innerHTML = ''; return; }
-  // 先在当前显示的列表里找, 找不到再到全部结果里找 (被搜索/筛选隐藏时仍可查看)
+  if (!box) return;
+  if (!PICKED) {
+    setPickDrawerOpen(false);
+    return;
+  }
   const r = list.find(x => rowKey(x) === PICKED)
         || (allRows || []).find(x => rowKey(x) === PICKED);
-  if (!r) { box.hidden = true; box.innerHTML = ''; PICKED = null; return; }
+  if (!r) {
+    PICKED = null;
+    setPickDrawerOpen(false);
+    return;
+  }
 
   const ok = r.matched && !r.blocked;
   const modeCn = r.mode === 'band' ? '按重分段'
@@ -2667,54 +3081,165 @@ function renderPick(list, allRows, best, inp) {
       ? `<div class="pdiff">比最低价 <b>¥${fmt(best.total)}</b> (${esc(best.sheet)}) <span class="dn">便宜 ¥${fmt(-d)} (${pct.toFixed(1)}%)</span></div>`
       : '<div class="pdiff">与最低价相同</div>';
   } else if (ok && best && rowKey(r) === rowKey(best)) {
-    diff = '<div class="pdiff"><span class="dn">这是当前最低价渠道</span></div>';
+    diff = '<div class="pdiff"><span class="dn">当前成本最低渠道</span></div>';
   }
 
   let note = '';
   if (!r.matched || r.blocked) note = `<div class="pdiff"><span class="up">不可发: ${esc(blockedReason(r))}</span></div>`;
   else if (r.oversize) note = `<div class="pdiff"><span class="up">${esc(r.note || '')}（仍可发，加收超尺寸费）</span></div>`;
 
+  // 成本拆解条 + 泡重对比
+  let breakdown = '';
+  if (ok && r.total > 0) {
+    const pFrt = (r.freight / r.total) * 100;
+    const pFee = (r.fee / r.total) * 100;
+    const pSur = ((r.surFee || 0) / r.total) * 100;
+    const pBuy = (inp.buy / r.total) * 100;
+    breakdown = `
+      <div class="pbar-break">
+        <div class="pbar-track" title="成本构成比例">
+          ${pFrt > 0 ? `<i class="b-frt" style="width:${pFrt.toFixed(1)}%"></i>` : ''}
+          ${pFee > 0 ? `<i class="b-fee" style="width:${pFee.toFixed(1)}%"></i>` : ''}
+          ${pSur > 0 ? `<i class="b-sur" style="width:${pSur.toFixed(1)}%"></i>` : ''}
+          ${pBuy > 0 ? `<i class="b-buy" style="width:${pBuy.toFixed(1)}%"></i>` : ''}
+        </div>
+        <div class="pbar-legend">
+          <span><em style="background:var(--accent)"></em>运费 ¥${fmt(r.freight)}</span>
+          ${r.fee ? `<span><em style="background:var(--violet)"></em>挂号 ¥${fmt(r.fee)}</span>` : ''}
+          ${r.surFee ? `<span><em style="background:var(--warn)"></em>附加 ¥${fmt(r.surFee)}</span>` : ''}
+          ${inp.buy ? `<span><em style="background:var(--dim)"></em>采购 ¥${fmt(inp.buy)}</span>` : ''}
+        </div>
+      </div>`;
+  }
+
+  const volKg = (r.divUsed && inp.L > 0 && inp.W > 0 && inp.H > 0)
+    ? (inp.L * inp.W * inp.H) / r.divUsed : 0;
+  const volTag = volKg > inp.kg + 1e-6
+    ? `泡重计费 (体积重 ${fmtKg(volKg)}kg > 实重 ${fmtKg(inp.kg)}kg)`
+    : `实重计费 (实重 ${fmtKg(inp.kg)}kg${volKg > 0 ? ' ≥ 体积重 ' + fmtKg(volKg) + 'kg' : ''})`;
+  const cur = curOf(inp.country);
+
   const grid = ok ? `
-    <div><span>定价成本</span><b>¥${fmt(r.total)}</b></div>
-    <div><span>运费</span><b>¥${fmt(r.freight)}</b></div>
-    <div><span>挂号费</span><b>¥${fmt(r.fee)}</b></div>
-    <div><span>附加费</span><b>${r.surFee ? '¥' + fmt(r.surFee) : '–'}</b></div>
-    <div><span>采购价</span><b>¥${fmt(inp.buy)}</b></div>
-    <div><span>建议售价</span><b>${ok ? '¥' + fmt(r.sells.custom) : '不可发'}</b></div>
-    <div><span>当地售价${r.fx > 0 ? '' : '(需填汇率)'}</span><b>${r.fx > 0 ? fmt(r.locals.custom) : '–'}</b></div>
-    <div><span>毛利额</span><b>${r.profit == null ? '不可发' : '¥' + fmt(r.profit)}</b></div>
-    <div><span>利润比 (相对到账)</span><b>${r.profitRatio == null ? '–' : (r.profitRatio * 100).toFixed(1) + '%'}</b></div>
+    <div><span>建议对客报价</span><b style="color:var(--accent-hi)">¥${fmt(r.sells.custom)}</b></div>
+    <div><span>当地售价${r.fx > 0 ? (cur ? ' (' + esc(cur) + ')' : '') : ' (需填汇率)'}</span><b>${r.fx > 0 ? (cur ? esc(cur) + ' ' : '') + fmt(r.locals.custom) : '–'}</b></div>
+    <div><span>毛利额 (相对到账)</span><b class="${r.profit < 0 ? 'neg' : ''}">¥${fmt(r.profit)}</b></div>
+    <div><span>利润率 (相对到账)</span><b>${r.profitRatio == null ? '–' : (r.profitRatio * 100).toFixed(1) + '%'}</b></div>
     <div><span>计费重</span><b>${fmtKg(r.chargeKg)} kg</b></div>
     <div><span>体积除数</span><b class="${r.divUncertain ? 'uncert' : ''}" title="${r.divUncertain ? '报价表没给这个国家的体积重除数, 按兜底值估算' : ''}">${r.divUncertain ? '不确定' : (r.divUsed ? esc(r.divUsed) : '–')}</b></div>
-    <div><span>三档售价</span><b>${fmt(r.sells[0.30])} / ${fmt(r.sells[0.35])} / ${fmt(r.sells[0.40])}</b></div>
-    <div><span>时效</span><b>${r.lead ? esc(r.lead) : '–'}</b></div>` : '';
+    <div><span>三档建议售价 (30/35/40%)</span><b>${fmt(r.sells[0.30])} / ${fmt(r.sells[0.35])} / ${fmt(r.sells[0.40])}</b></div>
+    <div><span>参考时效</span><b>${r.lead ? esc(leadText(r.lead)) : '未提供'}</b></div>` : '';
 
-  box.hidden = false;
   box.innerHTML =
-    `<div class="phead">${ok ? '已选渠道' : '已选渠道 (不可发)'}` +
-    `<b>${ok ? '¥' + fmt(r.total) : '–'}</b>` +
-    `<span class="who">${esc(r.sheet)}</span>` +
-    (r.line && r.line !== '-' ? `<span class="ltag">${esc(r.line)}</span>` : '') +
-    (r.zone && r.zone !== '-' ? `<span class="tag">${esc(r.zone)}</span>` : '') +
-    `<span class="tag mode">${modeCn}</span></div>` +
-    diff + note +
+    `<div class="phead">` +
+      `<span class="who">${esc(r.sheet)}</span>` +
+      (r.line && r.line !== '-' ? `<span class="ltag">${esc(r.line)}</span>` : '') +
+      (r.zone && r.zone !== '-' ? `<span class="tag">${esc(r.zone)}</span>` : '') +
+      `<span class="tag mode">${modeCn}</span>` +
+      `<button type="button" class="pclose" id="pickClose" aria-label="关闭详情">✕</button>` +
+    `</div>` +
+    `<div class="pprice-row">` +
+      `<b>${ok ? '¥' + fmt(r.total) : '不可发'}</b>` +
+      `<span class="muted" style="font-size:12px">定价成本${ok ? ' · ' + esc(volTag) : ''}</span>` +
+    `</div>` +
+    diff + note + breakdown +
     (grid ? `<div class="pgrid">${grid}</div>` : '') +
     (r.surList && r.surList.length
-      ? `<div class="phint">附加费: ` + r.surList.map(s =>
+      ? `<div class="phint">附加费明细：` + r.surList.map(s =>
           `${esc(s.name)} ¥${fmt(s.fee)}`).join(' + ') + `</div>` : '') +
     (r.surManual && r.surManual.length
-      ? `<div class="phint">另需人工核对: ` +
+      ? `<div class="phint">另需人工核对：` +
         r.surManual.map(s => esc(s.name) + (s.fee ? ` ¥${fmt(s.fee)}` : '')).join('、') +
         `</div>` : '') +
-    (limText(r.lim) ? `<div class="phint">尺寸限制: ${esc(limText(r.lim))}</div>` : '') +
-    (r.limits ? `<div class="phint">原表限制: ${esc(String(r.limits).slice(0, 200))}</div>` : '') +
+    (limText(r.lim) ? `<div class="phint">尺寸限制：${esc(limText(r.lim))}</div>` : '') +
+    (r.limits ? `<div class="phint">原表限制：${esc(String(r.limits).slice(0, 220))}</div>` : '') +
     `<div class="pacts">` +
-      `<button id="pickcopy">复制这条报价</button>` +
-      `<button id="pickclear" class="ghost">取消选择</button>` +
+      `<button class="primary" id="pickClientCopy">复制给客户话术</button>` +
+      `<button id="pickcopy">复制内部明细</button>` +
+      `<button id="pickclear" class="ghost">取消选中</button>` +
     `</div>`;
 
+  $('pickClose').addEventListener('click', () => { PICKED = null; render(); });
+  $('pickClientCopy').addEventListener('click', () => copyCustomerQuote(r, inp));
   $('pickcopy').addEventListener('click', () => copyQuote(r, inp));
   $('pickclear').addEventListener('click', () => { PICKED = null; render(); });
+  setPickDrawerOpen(true);
+}
+
+/** 复制面向客户的简洁报价话术（不含采购价、毛利等内部成本信息） */
+async function copyCustomerQuote(r, inp) {
+  const ok = r.matched && !r.blocked;
+  if (!ok) return;
+  const cur = curOf(inp.country);
+  const priceLine = r.fx > 0
+    ? `报价：${cur ? cur + ' ' : ''}${fmt(r.locals.custom)}（折合人民币 ¥${fmt(r.sells.custom)}）`
+    : `报价：¥${fmt(r.sells.custom)}`;
+  const lines = [
+    `【物流报价方案】`,
+    `目的地：${r.country}`,
+    `货物规格：${inp.kg} kg · ${inp.L}×${inp.W}×${inp.H} cm（${inp.attr}）`,
+    `推荐线路：${r.sheet}${r.line && r.line !== '-' ? ' / ' + r.line : ''}`,
+    priceLine,
+    r.lead ? `参考时效：${leadText(r.lead)}` : '',
+    `注：偏远地址、超尺寸及目的地关税/VAT 需按实际地址与清关政策另行确认。`,
+  ].filter(Boolean);
+  const btn = $('pickClientCopy');
+  const okc = await clipboardWrite(lines.join('\n'));
+  if (btn) {
+    btn.textContent = okc ? '已复制话术 ✓' : '复制失败';
+    setTimeout(() => { btn.textContent = '复制给客户话术'; }, 1600);
+  }
+}
+
+/** 导出当前筛选并排序后的报价明细为 CSV */
+function exportCurrentCsv() {
+  if (!LAST_VISIBLE_LIST.length || !LAST_CONTEXT) return;
+  const inp = LAST_CONTEXT.input;
+  const cur = curOf(inp.country);
+  const csvEsc = v => {
+    const s = v == null ? '' : String(v);
+    const safe = /^[=+\-@]/.test(s) ? "'" + s : s;
+    return /[",\r\n]/.test(safe) ? '"' + safe.replace(/"/g, '""') + '"' : safe;
+  };
+  const head = ['渠道', '产品线', '分区', '计费方式', '状态', '计费重(kg)', '体积除数',
+                '运费(¥)', '挂号费(¥)', '附加费(¥)', '定价成本(¥)', '建议售价(¥)',
+                cur ? `当地售价(${cur})` : '当地售价', '毛利(¥)', '参考时效', '尺寸限制/说明'];
+  const lines = [head.join(',')];
+  for (const r of LAST_VISIBLE_LIST) {
+    const ok = r.matched && !r.blocked;
+    const modeCn = r.mode === 'band' ? '按重分段' : r.mode === 'firstnext' ? '首重续重' : '体积除数';
+    lines.push([
+      r.sheet,
+      r.line && r.line !== '-' ? r.line : '',
+      r.zone && r.zone !== '-' ? r.zone : '',
+      modeCn,
+      ok ? '可发' : blockedReason(r),
+      ok ? fmtKg(r.chargeKg) : '',
+      r.divUsed || '',
+      ok ? r.freight.toFixed(2) : '',
+      ok ? r.fee.toFixed(2) : '',
+      ok && r.surFee ? r.surFee.toFixed(2) : '',
+      ok ? r.total.toFixed(2) : '',
+      ok ? r.sells.custom.toFixed(2) : '',
+      ok && r.fx > 0 ? r.locals.custom.toFixed(2) : '',
+      ok ? r.profit.toFixed(2) : '',
+      r.lead ? leadText(r.lead) : '',
+      limText(r.lim) || (r.limits ? String(r.limits).slice(0, 120) : ''),
+    ].map(csvEsc).join(','));
+  }
+  const blob = new Blob(['\uFEFF' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  const d = new Date();
+  const stamp = d.getFullYear() + String(d.getMonth() + 1).padStart(2, '0') + String(d.getDate()).padStart(2, '0');
+  a.download = `报价对比-${inp.country}-${inp.kg}kg-${stamp}.csv`;
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+  const btn = $('exportCsv');
+  if (btn) {
+    btn.textContent = '已导出 ✓';
+    setTimeout(() => { btn.textContent = '导出 CSV'; }, 1500);
+  }
 }
 
 /** 复制单条报价为文本 */
@@ -2739,8 +3264,9 @@ function copyQuote(r, inp) {
   const text = lines.join('\n');
   const btn = $('pickcopy');
   const done = (ok2) => {
+    if (!btn) return;
     btn.textContent = ok2 ? '已复制 ✓' : '复制失败';
-    setTimeout(() => { btn.textContent = '复制这条报价'; }, 1600);
+    setTimeout(() => { btn.textContent = '复制内部明细'; }, 1600);
   };
   if (navigator.clipboard && navigator.clipboard.writeText) {
     navigator.clipboard.writeText(text).then(() => done(true), () => done(fallbackCopy(text)));
@@ -2970,6 +3496,7 @@ function init() {
   }
 
   // 渠道清单
+  renderHotCountries();
   const channelFilter = $('fChannel');
   if (channelFilter) {
     const selected = channelFilter.value;
@@ -3010,10 +3537,101 @@ function init() {
     render();
   });
 
+  // 快捷重量 / 利润率胶囊
+  $('weightPresets')?.addEventListener('click', ev => {
+    const b = ev.target.closest('button[data-kg]');
+    if (!b) return;
+    $('kg').value = b.dataset.kg;
+    render();
+  });
+  $('marginPresets')?.addEventListener('click', ev => {
+    const b = ev.target.closest('button[data-margin]');
+    if (!b) return;
+    $('margin').value = b.dataset.margin;
+    render();
+  });
+
+  // 快捷规格粘贴解析
+  const qSpec = $('quickSpec');
+  if (qSpec) {
+    qSpec.addEventListener('keydown', ev => {
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
+        applyQuickSpec(qSpec.value, true);
+      }
+    });
+    qSpec.addEventListener('paste', ev => {
+      const txt = ev.clipboardData?.getData('text') || '';
+      if (parseQuickSpec(txt)) {
+        ev.preventDefault();
+        applyQuickSpec(txt, true);
+      }
+    });
+    qSpec.addEventListener('blur', () => {
+      if (qSpec.value.trim()) applyQuickSpec(qSpec.value, true);
+    });
+  }
+  $('L')?.addEventListener('paste', ev => {
+    const txt = ev.clipboardData?.getData('text') || '';
+    if (/\d+\s*[*xX×\/]\s*\d+\s*[*xX×\/]\s*\d+/.test(txt)) {
+      ev.preventDefault();
+      applyQuickSpec(txt, false);
+    }
+  });
+
+  // 方案速览折叠态
+  const insPanel = $('insightsPanel');
+  const insBtn = $('toggleInsights');
+  if (insPanel && insBtn) {
+    let collapsed = false;
+    try { collapsed = localStorage.getItem('quote.insights.collapsed') === '1'; } catch (e) {}
+    const syncIns = () => {
+      insPanel.classList.toggle('collapsed', collapsed);
+      insBtn.textContent = collapsed ? '展开' : '收起';
+    };
+    syncIns();
+    insBtn.addEventListener('click', () => {
+      collapsed = !collapsed;
+      try { localStorage.setItem('quote.insights.collapsed', collapsed ? '1' : '0'); } catch (e) {}
+      syncIns();
+    });
+  }
+
+  // 精简列模式 (记住选择)
+  const cc = $('compactCols');
+  if (cc) {
+    try { cc.checked = localStorage.getItem('quote.cols.compact') === '1'; } catch (e) {}
+    cc.addEventListener('change', () => {
+      try { localStorage.setItem('quote.cols.compact', cc.checked ? '1' : '0'); } catch (e) {}
+      render();
+    });
+  }
+
+  // 表头点击排序
+  document.querySelectorAll('.tablewrap thead th.sortable').forEach(th => {
+    th.addEventListener('click', () => {
+      const col = th.dataset.sort;
+      if (SORT_COL === col) {
+        SORT_DIR = SORT_DIR === 'asc' ? 'desc' : 'asc';
+      } else {
+        SORT_COL = col;
+        SORT_DIR = col === 'profit' ? 'desc' : 'asc';
+      }
+      render();
+    });
+  });
+
+  // 抽屉遮罩点击关闭
+  $('pickBackdrop')?.addEventListener('click', () => {
+    PICKED = null;
+    render();
+  });
+
   render();
 }
 
 $('copySummary').onclick = copyCurrentSummary;
+if ($('exportCsv')) $('exportCsv').onclick = exportCurrentCsv;
 $('saveQuote').onclick = saveCurrentQuote;
 $('shareQuote').onclick = shareCurrentQuote;
 $('openHistory').onclick = openHistory;
@@ -3026,15 +3644,27 @@ $('historyClear').onclick = () => {
     renderHistoryList();
   }
 };
-for (const id of ['fChannel', 'fMin', 'fMax', 'fSort']) {
+for (const id of ['fChannel', 'fMin', 'fMax']) {
   const el = $(id);
-  if (el) el.addEventListener(id === 'fChannel' || id === 'fSort' ? 'change' : 'input', render);
+  if (el) el.addEventListener(id === 'fChannel' ? 'change' : 'input', render);
 }
+$('fSort')?.addEventListener('change', () => {
+  const v = $('fSort').value || 'cost-asc';
+  if (v === 'name') { SORT_COL = 'name'; SORT_DIR = 'asc'; }
+  else {
+    const parts = v.split('-');
+    SORT_COL = parts[0] || 'cost';
+    SORT_DIR = parts[1] || 'asc';
+  }
+  render();
+});
 $('resetFilters').onclick = () => {
   $('q').value = '';
   $('fChannel').value = '';
   $('fMin').value = '';
   $('fMax').value = '';
+  SORT_COL = 'cost';
+  SORT_DIR = 'asc';
   $('fSort').value = 'cost-asc';
   $('onlyavail').checked = true;
   render();

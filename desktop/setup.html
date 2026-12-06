@@ -6,56 +6,124 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>连接中央服务器</title>
   <style>
-    :root { color-scheme: light dark; font-family: "Microsoft YaHei UI", "Segoe UI", sans-serif; }
+    :root {
+      color-scheme: dark light;
+      --bg: #07080b;
+      --panel: #11141c;
+      --panel-2: #191d27;
+      --panel-3: #232836;
+      --line: rgba(255,255,255,.07);
+      --line-2: rgba(255,255,255,.12);
+      --fg: #f0f3f8;
+      --fg-2: #bcc3d0;
+      --muted: #9098ab;
+      --dim: #717a8b;
+      --accent: #5b95ff;
+      --accent-hi: #8fb2ff;
+      --accent-dim: rgba(91,149,255,.14);
+      --on-accent: #08111f;
+      --warn: #eda23a;
+      --bad: #ff6469;
+      --violet-dim: rgba(164,147,255,.13);
+      --ov-3: rgba(255,255,255,.045);
+      --ov-4: rgba(255,255,255,.065);
+      --shadow: rgba(0,0,0,.62);
+      --grid-line: rgba(255,255,255,.016);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif;
+    }
+    @media (prefers-color-scheme: light) {
+      :root {
+        --bg: #eef1f6;
+        --panel: #ffffff;
+        --panel-2: #f7f9fb;
+        --panel-3: #eceff4;
+        --line: rgba(16,22,34,.09);
+        --line-2: rgba(16,22,34,.15);
+        --fg: #141922;
+        --fg-2: #3a4250;
+        --muted: #5e6776;
+        --dim: #7a8291;
+        --accent: #2560c8;
+        --accent-hi: #1a52b4;
+        --accent-dim: rgba(37,96,200,.11);
+        --on-accent: #ffffff;
+        --warn: #8d5907;
+        --bad: #c22a33;
+        --violet-dim: rgba(101,81,204,.10);
+        --ov-3: rgba(16,22,34,.045);
+        --ov-4: rgba(16,22,34,.075);
+        --shadow: rgba(28,38,56,.16);
+        --grid-line: rgba(16,22,34,.028);
+      }
+    }
     * { box-sizing: border-box; }
     body {
-      margin: 0; min-height: 100vh; display: grid; place-items: center;
-      background: radial-gradient(circle at 18% 10%, #17445d 0, #0b1220 42%, #070d18 100%);
-      color: #e8f0fa;
+      margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 18px;
+      background: var(--bg); color: var(--fg); -webkit-font-smoothing: antialiased;
+    }
+    body::before {
+      content: ""; position: fixed; inset: 0; z-index: 0; pointer-events: none;
+      background:
+        radial-gradient(900px 460px at 18% -10%, var(--accent-dim), transparent 64%),
+        radial-gradient(640px 380px at 90% 4%, var(--violet-dim), transparent 62%);
+    }
+    body::after {
+      content: ""; position: fixed; inset: 0; z-index: 0; pointer-events: none;
+      background-image:
+        linear-gradient(to right, var(--grid-line) 1px, transparent 1px),
+        linear-gradient(to bottom, var(--grid-line) 1px, transparent 1px);
+      background-size: 32px 32px;
+      mask-image: radial-gradient(ellipse 90% 60% at 24% 0%, #000 0%, transparent 72%);
+      -webkit-mask-image: radial-gradient(ellipse 90% 60% at 24% 0%, #000 0%, transparent 72%);
     }
     .card {
-      width: 500px; padding: 28px 34px 26px; border-radius: 20px;
-      background: rgba(15, 29, 48, .94); border: 1px solid rgba(124, 210, 230, .24);
-      box-shadow: 0 28px 70px rgba(0, 0, 0, .45); backdrop-filter: blur(16px);
+      position: relative; z-index: 1;
+      width: min(500px, calc(100vw - 32px)); padding: 28px 30px 24px; border-radius: 12px;
+      background: var(--panel); border: 1px solid var(--line-2);
+      box-shadow: inset 0 1px 0 var(--ov-4), 0 24px 60px var(--shadow);
     }
-    .brand { display: flex; align-items: center; gap: 14px; margin-bottom: 18px; }
-    .brand img { width: 56px; height: 56px; border-radius: 13px; }
-    .brand small { color: #77d7ce; font-size: 12px; letter-spacing: .12em; }
-    h1 { margin: 0; font-size: 24px; line-height: 1.25; }
-    .lead { color: #a9bad0; font-size: 13.5px; line-height: 1.65; margin: 0 0 17px; }
-    .account {
-      display: flex; justify-content: space-between; padding: 11px 13px;
-      border-radius: 9px; background: #0a1727; border: 1px solid #223954;
-      margin-bottom: 17px; color: #9fb3ca; font-size: 13px;
+    .brand { display: flex; align-items: center; gap: 14px; margin-bottom: 16px; }
+    .brand img {
+      width: 48px; height: 48px; border-radius: 11px;
+      border: 1px solid var(--line-2); background: var(--panel-2);
     }
-    .account b { color: #e8f0fa; font-family: ui-monospace, Consolas, monospace; }
-    label { display: block; color: #c8d6e7; font-size: 12.5px; margin: 11px 0 6px; }
+    .brand small {
+      display: block; color: var(--accent-hi); font-size: 10.5px;
+      font-weight: 600; letter-spacing: .13em; margin-bottom: 2px;
+    }
+    h1 { margin: 0; font-size: 20px; font-weight: 620; letter-spacing: -.3px; line-height: 1.25; }
+    .lead { color: var(--muted); font-size: 13px; line-height: 1.65; margin: 0 0 18px; }
+    label { display: block; color: var(--fg-2); font-size: 12px; font-weight: 560; margin: 0 0 6px; }
     input {
-      width: 100%; padding: 12px 13px; border-radius: 9px; border: 1px solid #29425e;
-      background: #081422; color: #fff; font: inherit; font-size: 14px; outline: none;
+      width: 100%; padding: 10px 12px; border-radius: 7px; border: 1px solid var(--line-2);
+      background: var(--panel-2); color: var(--fg); font: inherit; font-size: 13.5px; outline: none;
+      transition: border-color .15s, box-shadow .15s;
     }
-    input:focus { border-color: #28b8bf; box-shadow: 0 0 0 3px rgba(40, 184, 191, .14); }
-    .hint { min-height: 18px; margin-top: 8px; color: #e7b86d; font-size: 12px; }
-    .err { min-height: 20px; margin: 12px 0 4px; color: #ff8c93; font-size: 12.5px; }
+    input::placeholder { color: var(--dim); }
+    input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-dim); }
+    .hint { min-height: 18px; margin-top: 8px; color: var(--muted); font-size: 12px; line-height: 1.5; }
+    .err { min-height: 20px; margin: 12px 0 4px; color: var(--bad); font-size: 12.5px; }
     .actions { display: flex; gap: 10px; margin-top: 14px; }
-    .modes { display: grid; grid-template-columns: 1.25fr .75fr; gap: 10px; margin: 0 0 14px; }
-    .modebtn {
-      text-align: left; padding: 14px; min-height: 92px; background: #0a1727;
-      border-color: #223954; line-height: 1.5;
-    }
-    .modebtn b { display: block; color: #e8f0fa; font-size: 13.5px; margin-bottom: 4px; }
-    .modebtn span { display: block; color: #8fa5bd; font-size: 11.5px; }
-    .modebtn.on { border-color: #28b8bf; background: rgba(40, 184, 191, .11); box-shadow: 0 0 0 2px rgba(40,184,191,.08); }
     .section { display: none; }
     .section.on { display: block; }
-    .existing { padding: 12px 13px; border-radius: 9px; border: 1px solid #2d5c58; background: #0b2424; color: #b8ded9; font-size: 12.5px; line-height: 1.6; }
     button {
-      border: 1px solid #35506e; border-radius: 9px; padding: 11px 16px;
-      font: inherit; cursor: pointer; color: #d7e3f0; background: #15273c;
+      border: 1px solid var(--line-2); border-radius: 7px; padding: 10px 16px;
+      font: inherit; font-size: 13px; font-weight: 560; cursor: pointer;
+      color: var(--fg-2); background: var(--ov-3);
+      transition: background .15s, border-color .15s, color .15s;
     }
-    button.primary { flex: 1; background: linear-gradient(135deg, #17a8b4, #34c4a9); border: 0; color: #04141a; font-weight: 700; }
+    button:hover { background: var(--ov-4); color: var(--fg); }
+    button.primary {
+      flex: 1; background: var(--accent); border-color: var(--accent);
+      color: var(--on-accent); font-weight: 600;
+    }
+    button.primary:hover { background: var(--accent-hi); border-color: var(--accent-hi); }
     button:disabled { opacity: .6; cursor: wait; }
-    .foot { margin-top: 16px; color: #71859d; font-size: 11.5px; line-height: 1.6; }
+    button:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--accent-dim); }
+    .foot {
+      margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line);
+      color: var(--muted); font-size: 11.5px; line-height: 1.65;
+    }
   </style>
 </head>
 <body>
@@ -64,7 +132,7 @@
       <img src="assets/icon.png" alt="">
       <div><small>LOGISTICS QUOTE</small><h1 id="title">连接中央服务器</h1></div>
     </div>
-      <p class="lead" id="lead">客户端统一使用中央服务器账号和价格表。没有服务端账户时无法登录或进入报价系统。</p>
+    <p class="lead" id="lead">客户端统一使用中央服务器账号和价格表。没有服务端账户时无法登录或进入报价系统。</p>
     <form id="form" novalidate>
       <section class="section on" id="remotePanel">
         <label for="serverUrl">中央服务器地址</label>

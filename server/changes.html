@@ -90,9 +90,9 @@
 const A = window.QuoteAdmin;
 const { createApp, ref, computed, onMounted, onUnmounted } = Vue;
 
-const KIND_CN  = { update: '改价', add: '新增', import: '整表导入', lock: '锁定', unlock: '解锁', div: '体积数', del: '删除' };
+const KIND_CN  = { update: '改价', batch: '批量改价', add: '新增', import: '整表导入', lock: '锁定', unlock: '解锁', div: '体积数', del: '删除' };
 // 类型标记用几何符号, 不用 emoji —— emoji 在不同系统上渲染差异太大, 也不够克制
-const KIND_ICON = { update: '◆', add: '＋', import: '▲', lock: '●', unlock: '○', div: '◈', del: '－' };
+const KIND_ICON = { update: '◆', batch: '◈', add: '＋', import: '▲', lock: '●', unlock: '○', div: '◇', del: '－' };
 // 价格显示跟原来一致: 两位小数, 不带千分位
 const money = v => (v === null || v === undefined || v === '') ? '–' : Number(v).toFixed(2);
 
@@ -147,9 +147,9 @@ createApp({
       let label = c.label || '';
       if ((c.kind || '') === 'import') label = '整表导入 · ' + (c.note || '');
 
-      // 整表导入: 这次到底改了哪些数据
+      // 整表导入 / 批量改价: 这次到底改了哪些数据
       const ch = c.changes || {};
-      const isImport = (c.kind || '') === 'import';
+      const isImport = (c.kind || '') === 'import' || (c.kind || '') === 'batch';
       const kindNow = c.kind || '';
       // 非整表导入: 用一句人话说清楚动了什么
       let what = '';
@@ -165,8 +165,11 @@ createApp({
       else if (kindNow === 'update') {
         const ps = [];
         if (a.price !== undefined && Number(b.price) !== Number(a.price)) ps.push('运费');
+        if (a.nextkg !== undefined && Number(b.nextkg) !== Number(a.nextkg)) {
+          ps.push(`续重价 (${money(b.nextkg)} → ${money(a.nextkg)})`);
+        }
         if (a.fee !== undefined && Number(b.fee) !== Number(a.fee)) ps.push('挂号费');
-        what = ps.length ? '改了' + ps.join(' 和 ') : '（值没变）';
+        what = ps.length ? '改了' + ps.join('、') : '（值没变）';
       }
       const summary = isImport && (ch.added || ch.removed || ch.changed) ? {
         added: ch.added || 0, removed: ch.removed || 0, changed: ch.changed || 0,
@@ -432,6 +435,7 @@ createApp({
             <select v-model="kind" @change="onFilter">
               <option value="">全部类型</option>
               <option value="update">改价</option>
+              <option value="batch">批量改价</option>
               <option value="add">新增</option>
               <option value="import">整表导入</option>
               <option value="div">体积数</option>

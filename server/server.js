@@ -1545,6 +1545,28 @@ const server = http.createServer(async (req, res) => {
       }
     }
 
+    // 批量保存行内编辑的费率档
+    if (pathname === '/api/rates/batch' && req.method === 'POST') {
+      const body = await readJsonBody(req, 512 * 1024);
+      try {
+        const r = db.batchUpdateRates(scope, body.items, actor);
+        return sendJson(res, 200, { ok: true, ...r });
+      } catch (e) {
+        return sendErr(res, 400, e.message);
+      }
+    }
+
+    // 按当前筛选条件批量调价 (支持 dryRun 预览)
+    if (pathname === '/api/rates/bulk-adjust' && req.method === 'POST') {
+      const body = await readJsonBody(req, 65536);
+      try {
+        const r = db.bulkAdjustRates(scope, body, actor);
+        return sendJson(res, 200, { ok: true, ...r });
+      } catch (e) {
+        return sendErr(res, 400, e.message);
+      }
+    }
+
     if (pathname === '/api/changes' && req.method === 'GET') {
       const limit = Math.min(Math.max(Number(q.limit || 100) || 100, 1), 1000);
       const offset = Math.max(Number(q.offset || 0) || 0, 0);

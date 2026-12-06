@@ -1,7 +1,7 @@
 'use strict';
 
 const {
-  app, BrowserWindow, Menu, clipboard, dialog, ipcMain, screen, session, shell,
+  app, BrowserWindow, Menu, clipboard, dialog, ipcMain, nativeTheme, screen, session, shell,
 } = require('electron');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -113,6 +113,14 @@ function isAppUrl(url) {
 
 function isConnectionPage(url) {
   return isBundledPage(url, 'connection.html');
+}
+
+function isLoadingPage(url) {
+  return isBundledPage(url, 'loading.html');
+}
+
+function themeBgColor() {
+  return nativeTheme.shouldUseDarkColors ? '#07080b' : '#eef1f6';
 }
 
 function externalUrl(url) {
@@ -259,7 +267,7 @@ function showServerSetup(options) {
       show: false,
       title: opts.purpose === 'switch' ? '连接设置' : '连接中央服务器',
       icon: path.join(__dirname, 'assets', 'icon.ico'),
-      backgroundColor: '#0b1220',
+      backgroundColor: themeBgColor(),
       webPreferences: {
         preload: path.join(__dirname, 'preload.js'),
         contextIsolation: true,
@@ -461,7 +469,7 @@ function createWindow() {
     show: false,
     title: APP_NAME,
     icon: path.join(__dirname, 'assets', 'icon.ico'),
-    backgroundColor: '#0b1220',
+    backgroundColor: themeBgColor(),
     autoHideMenuBar: false,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -484,12 +492,12 @@ function createWindow() {
     return { action: 'deny' };
   });
   win.webContents.on('will-navigate', (event, url) => {
-    if (isAppUrl(url) || isConnectionPage(url)) return;
+    if (isAppUrl(url) || isConnectionPage(url) || isLoadingPage(url)) return;
     event.preventDefault();
     if (externalUrl(url)) openExternalSafe(url);
   });
   win.webContents.on('will-redirect', (event, url) => {
-    if (isAppUrl(url) || isConnectionPage(url)) return;
+    if (isAppUrl(url) || isConnectionPage(url) || isLoadingPage(url)) return;
     event.preventDefault();
     writeLog(`blocked redirect outside app origin: ${url}`);
     if (externalUrl(url)) openExternalSafe(url);
@@ -596,10 +604,15 @@ async function bootstrap() {
   if (!connection) return;
   baseUrl = connection.serverUrl;
   const win = createWindow();
-  // 若离线超过 1.2s 仍未完成验证，先展示窗口避免 12s 黑盒无响应感
+  // 先渲染轻量连接态，避免首次校验等待期间黑屏/白屏无反馈
+  if (!connection.verified) {
+    win.loadFile(path.join(__dirname, 'loading.html'), {
+      query: { server: baseUrl },
+    }).catch(() => {});
+  }
   const revealTimer = setTimeout(() => {
     if (!win.isDestroyed() && !win.isVisible()) win.show();
-  }, 1200);
+  }, 600);
   try {
     if (!connection.verified) {
       await verifyRemoteServer(baseUrl);

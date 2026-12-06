@@ -153,3 +153,65 @@ test('账号生命周期持久化登录元数据和安全审计', t => {
   assert.equal(deleted.username, 'member');
   assert.equal(users.findUser('member'), null);
 });
+
+test('批量保存 (含首续重 nextkg) 与按条件批量调价 (含锁定跳过与 dryRun)', t => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'quote-db-batch-'));
+  process.env.QUOTE_DATA_DIR = dataDir;
+  delete require.cache[require.resolve('../server/db')];
+  const db = require('../server/db');
+  t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+
+  const seed = {
+    countries: [{ name: '美国', label: '美国' }, { name: '德国', label: '德国' }],
+    groups: [
+      { sheet: '专线A', country: '美国', zone: '-', line: '-', attr: '普货', mode: 'band', div: 6000, countryDiv: 6000, countryDivSrc: 'sheet', cur: 'USD', lead: '7-10天', limits: '' },
+      { sheet: '首续重B', country: '德国', zone: '-', line: '-', attr: '带电', mode: 'firstnext', div: 6000, countryDiv: 6000, countryDivSrc: 'sheet', cur: 'EUR', lead: '8-12天', limits: '' },
+    ],
+    tiers: [
+      { sheet: '专线A', country: '美国', zone: '-', line: '-', attr: '普货', mode: 'band', lo: 0, hi: 2, price: 80, fee: 10, nextkg: null, first_kg: null, next_kg: null },
+      { sheet: '首续重B', country: '德国', zone: '-', line: '-', attr: '带电', mode: 'firstnext', lo: 0, hi: 5, price: 60, fee: 5, nextkg: 25, first_kg: 0.5, next_kg: 0.5 },
+    ],
+    rules: [], divRules: {},
+  };
+  db.saveAll('tenant-b', seed, '初始化', 'admin');
+  const [t1, t2] = db.load('tenant-b').data.tiers;
+
+  // 1) 原子批量保存: 一条 rev 更新两条记录，包括 firstnext 的 nextkg
+  const bRes = db.batchUpdateRates('tenant-b', [
+    { id: t1.id, price: 90, fee: 12 },
+    { id: t2.id, price: 65, nextkg: 28 },
+  ], 'admin');
+  assert.equal(bRes.rev, 2);
+  assert.equal(bRes.count, 2);
+  const afterBatch = db.load('tenant-b').data.tiers;
+  assert.equal(afterBatch[0].price, 90);
+  assert.equal(afterBatch[0].fee, 12);
+  assert.equal(afterBatch[1].price, 65);
+  assert.equal(afterBatch[1].nextkg, 28);
+
+  // 2) 锁定 t1，按百分比 +10% 预览与执行 (跳过锁定)
+  db.setLock('tenant-b', t1.id, true, 'admin');
+  const revBeforeDry = db.load('tenant-b').rev;
+  const dry = db.bulkAdjustRates('tenant-b', {
+    filter: {}, field: 'price_and_nextkg', mode: 'percent', value: 10, skipLocked: true, dryRun: true,
+  }, 'admin');
+  assert.equal(dry.matched, 2);
+  assert.equal(dry.skippedLocked, 1);
+  assert.equal(dry.affected, 1);
+  assert.equal(dry.preview[0].newPrice, 71.5);
+  assert.equal(dry.preview[0].newNextkg, 30.8);
+  assert.equal(db.load('tenant-b').rev, revBeforeDry); // dryRun 不改盘
+
+  const applied = db.bulkAdjustRates('tenant-b', {
+    filter: {}, field: 'price_and_nextkg', mode: 'percent', value: 10, skipLocked: true, dryRun: false,
+  }, 'admin');
+  assert.equal(applied.rev, revBeforeDry + 1);
+  assert.equal(applied.affected, 1);
+  const afterBulk = db.load('tenant-b').data.tiers;
+  assert.equal(afterBulk[0].price, 90);   // 锁定未改
+  assert.equal(afterBulk[1].price, 71.5); // +10%
+  assert.equal(afterBulk[1].nextkg, 30.8);
+
+  const batchLogs = db.readChanges('tenant-b', 10, 0, { kind: 'batch' });
+  assert.equal(batchLogs.length, 2);
+});
