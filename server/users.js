@@ -67,13 +67,73 @@ function getSecret() {
   }
   const s = crypto.randomBytes(32).toString('hex');
   const tmp = uniqueTmp(SECRET);
-  fs.writeFileSync(tmp, s, { encoding: 'utf8', mode: 0o600 });
-  try { fs.chmodSync(tmp, 0o600); } catch (e) { /* Windows 忽略 */ }
-  fs.renameSync(tmp, SECRET);
-  try { fs.chmodSync(SECRET, 0o600); } catch (e) { /* Windows 忽略 */ }
+  try {
+    fs.writeFileSync(tmp, s, { encoding: 'utf8', mode: 0o600 });
+    try { fs.chmodSync(tmp, 0o600); } catch (e) { /* Windows 忽略 */ }
+    fs.renameSync(tmp, SECRET);
+    try { fs.chmodSync(SECRET, 0o600); } catch (e) { /* Windows 忽略 */ }
+  } catch (e) {
+    try { fs.unlinkSync(tmp); } catch (e2) { /* ignore */ }
+    throw e;
+  }
   const st = fs.statSync(SECRET);
   secretCache = { mtimeMs: st.mtimeMs, size: st.size, value: s };
   return s;
+}
+
+/** 合法用户名校验：首字符必须是字母或数字，长度 2-32，且禁止 ".." 防止路径穿越。 */
+function isValidUsername(name) {
+  const s = String(name || '').trim();
+  return /^[A-Za-z0-9][A-Za-z0-9_.\-]{1,31}$/.test(s) && !s.includes('..');
+}
+
+const USERS_LOCK = USERS + '.lock';
+const LOCK_SLEEP_BUF = typeof SharedArrayBuffer === 'function' ? new Int32Array(new SharedArrayBuffer(4)) : null;
+let usersLockDepth = 0;
+
+function sleepMsSync(ms) {
+  if (LOCK_SLEEP_BUF) {
+    try { Atomics.wait(LOCK_SLEEP_BUF, 0, 0, ms); return; } catch (e) { /* fallback */ }
+  }
+  const end = Date.now() + ms;
+  while (Date.now() < end) { /* fallback */ }
+}
+
+/** 跨进程排他锁，序列化 users.json 的读-改-写（防止 CLI 与服务端并发覆盖）。 */
+function withUsersLock(fn) {
+  if (usersLockDepth > 0) return fn();
+  ensureDir();
+  const deadline = Date.now() + 5000;
+  let fd = null;
+  while (fd === null) {
+    try {
+      fd = fs.openSync(USERS_LOCK, 'wx', 0o600);
+      fs.writeSync(fd, `${process.pid}:${Date.now()}\n`);
+    } catch (e) {
+      if (e.code !== 'EEXIST') throw e;
+      try {
+        const st = fs.statSync(USERS_LOCK);
+        if (Date.now() - st.mtimeMs > 15000) {
+          try { fs.unlinkSync(USERS_LOCK); } catch (e2) { /* ignore */ }
+          continue;
+        }
+      } catch (e2) { /* 锁刚被释放，立即重试 */ continue; }
+      if (Date.now() >= deadline) {
+        const err = new Error('账号库正忙，请稍后重试');
+        err.status = 503;
+        throw err;
+      }
+      sleepMsSync(15);
+    }
+  }
+  usersLockDepth++;
+  try {
+    return fn();
+  } finally {
+    usersLockDepth--;
+    try { fs.closeSync(fd); } catch (e) { /* ignore */ }
+    try { fs.unlinkSync(USERS_LOCK); } catch (e) { /* ignore */ }
+  }
 }
 
 /** 密码哈希: scrypt + 随机盐 */
@@ -105,9 +165,10 @@ function verifyPasswordAsync(password, user) {
 
 /** 用户不存在时做一次同等成本的虚拟 scrypt，避免通过耗时枚举用户名。 */
 function verifyDummyPasswordAsync(password) {
-  const pw = typeof password === 'string' && password.length <= 256 ? password : '';
+  // 与 verifyPasswordAsync 保持完全一致的入参前置校验，避免超长/非字符串密码触发耗时差异
+  if (typeof password !== 'string' || password.length > 256) return Promise.resolve(false);
   return new Promise(resolve => {
-    crypto.scrypt(pw, DUMMY_SALT, 64, { N: 16384, r: 8, p: 1 }, (err, derived) => {
+    crypto.scrypt(password, DUMMY_SALT, 64, { N: 16384, r: 8, p: 1 }, (err, derived) => {
       if (!err && derived) hashesEqual(derived.toString('hex'), DUMMY_HASH);
       resolve(false);
     });
@@ -121,14 +182,18 @@ function hashesEqual(hash, expected) {
   return crypto.timingSafeEqual(a, b);
 }
 
-function loadUsers() {
+function loadUsers(bypassCache) {
   ensureDir();
   if (!fs.existsSync(USERS)) {
     usersCache = null;
     return [];
   }
   const st = fs.statSync(USERS);
-  if (usersCache && usersCache.mtimeMs === st.mtimeMs && usersCache.size === st.size) {
+  if (!bypassCache && usersCache
+      && usersCache.mtimeMs === st.mtimeMs
+      && usersCache.ctimeMs === st.ctimeMs
+      && usersCache.size === st.size
+      && usersCache.ino === st.ino) {
     return usersCache.list.map(cloneUserRecord);
   }
   let parsed;
@@ -170,7 +235,10 @@ function loadUsers() {
     seen.add(key);
   }
   const normalized = normalizeUsers(parsed);
-  usersCache = { mtimeMs: st.mtimeMs, size: st.size, list: normalized.map(cloneUserRecord) };
+  usersCache = {
+    mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs, size: st.size, ino: st.ino,
+    list: normalized.map(cloneUserRecord),
+  };
   return normalized;
 }
 
@@ -205,12 +273,20 @@ function saveUsers(users) {
   ensureDir();
   normalizeUsers(users);
   const tmp = uniqueTmp(USERS);
-  fs.writeFileSync(tmp, JSON.stringify(users, null, 2), { encoding: 'utf8', mode: 0o600 });
-  try { fs.chmodSync(tmp, 0o600); } catch (e) { /* Windows 忽略 */ }
-  fs.renameSync(tmp, USERS);
-  try { fs.chmodSync(USERS, 0o600); } catch (e) { /* Windows 忽略 */ }
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(users, null, 2), { encoding: 'utf8', mode: 0o600 });
+    try { fs.chmodSync(tmp, 0o600); } catch (e) { /* Windows 忽略 */ }
+    fs.renameSync(tmp, USERS);
+    try { fs.chmodSync(USERS, 0o600); } catch (e) { /* Windows 忽略 */ }
+  } catch (e) {
+    try { fs.unlinkSync(tmp); } catch (e2) { /* ignore */ }
+    throw e;
+  }
   const st = fs.statSync(USERS);
-  usersCache = { mtimeMs: st.mtimeMs, size: st.size, list: users.map(cloneUserRecord) };
+  usersCache = {
+    mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs, size: st.size, ino: st.ino,
+    list: users.map(cloneUserRecord),
+  };
 }
 
 function findUser(username) {
@@ -234,46 +310,50 @@ function findAdmins() {
  */
 function createUser(username, password, role, options) {
   const name = String(username || '').trim();
-  if (!/^[A-Za-z0-9_.\-]{2,32}$/.test(name)) {
-    throw new Error('用户名只能用字母数字下划线点横线, 2-32 位');
+  if (!isValidUsername(name)) {
+    throw new Error('用户名须以字母或数字开头，仅含字母数字下划线点横线(不能含 ..)，2-32 位');
   }
   if (!password || String(password).length < 8) {
     throw new Error('密码至少 8 位');
   }
   if (String(password).length > 128) throw new Error('密码不能超过 128 位');
-  const users = loadUsers();
-  if (findUser(name)) throw new Error('用户已存在: ' + name);
-  const opts = options || {};
-  const wantedRole = role === 'user' ? 'user' : 'admin';
-  const admins = users.filter(x => x.role === 'admin');
-  let system = false;
-  let ownerAdmin = null;
-  if (wantedRole === 'admin') {
-    const hasSystem = admins.some(x => x.system);
-    system = opts.system === true || !hasSystem;
-    if (system && hasSystem) throw new Error('系统只能有一个总管理员账号');
-  } else {
-    const wantedOwner = String(opts.ownerAdmin || '').trim();
-    const owner = wantedOwner
-      ? admins.find(x => x.username.toLowerCase() === wantedOwner.toLowerCase())
-      : admins.find(x => x.system) || admins[0];
-    if (!owner) throw new Error('还没有管理员，不能创建普通用户');
-    ownerAdmin = owner.username;
-  }
-  const { salt, hash } = hashPassword(password);
-  const u = {
-    username: name, salt, hash,
-    role: wantedRole,
-    system,
-    ownerAdmin,
-    disabled: opts.disabled === true,
-    mustChangePassword: opts.mustChangePassword === true,
-    sessionVersion: 0,
-    createdAt: new Date().toISOString(),
-  };
-  users.push(u);
-  saveUsers(users);
-  return u;
+  return withUsersLock(() => {
+    const users = loadUsers(true);
+    if (users.some(x => x.username.toLowerCase() === name.toLowerCase())) {
+      throw new Error('用户已存在: ' + name);
+    }
+    const opts = options || {};
+    const wantedRole = role === 'user' ? 'user' : 'admin';
+    const admins = users.filter(x => x.role === 'admin');
+    let system = false;
+    let ownerAdmin = null;
+    if (wantedRole === 'admin') {
+      const hasSystem = admins.some(x => x.system);
+      system = opts.system === true || !hasSystem;
+      if (system && hasSystem) throw new Error('系统只能有一个总管理员账号');
+    } else {
+      const wantedOwner = String(opts.ownerAdmin || '').trim();
+      const owner = wantedOwner
+        ? admins.find(x => x.username.toLowerCase() === wantedOwner.toLowerCase())
+        : admins.find(x => x.system) || admins[0];
+      if (!owner) throw new Error('还没有管理员，不能创建普通用户');
+      ownerAdmin = owner.username;
+    }
+    const { salt, hash } = hashPassword(password);
+    const u = {
+      username: name, salt, hash,
+      role: wantedRole,
+      system,
+      ownerAdmin,
+      disabled: opts.disabled === true,
+      mustChangePassword: opts.mustChangePassword === true,
+      sessionVersion: 0,
+      createdAt: new Date().toISOString(),
+    };
+    users.push(u);
+    saveUsers(users);
+    return u;
+  });
 }
 
 /**
@@ -283,79 +363,92 @@ function createUser(username, password, role, options) {
  */
 function registerUser(username, password, confirm, ownerAdmin) {
   const name = String(username || '').trim();
-  if (!/^[A-Za-z0-9_.\-]{2,32}$/.test(name)) {
-    throw new Error('用户名只能用字母数字下划线点横线, 2-32 位');
+  if (!isValidUsername(name)) {
+    throw new Error('用户名须以字母或数字开头，仅含字母数字下划线点横线(不能含 ..)，2-32 位');
   }
   if (/^admin$/i.test(name)) throw new Error('这个用户名不能用');
   const pw = String(password || '');
   if (pw.length < 8) throw new Error('密码至少 8 位');
   if (pw.length > 128) throw new Error('密码太长了');
   if (confirm != null && String(confirm) !== pw) throw new Error('两次输入的密码不一样');
-  if (findUser(name)) throw new Error('这个用户名已经被注册了');
   const targetOwner = String(ownerAdmin || '').trim();
   if (!targetOwner) {
     throw new Error('未配置公开注册归属管理员 (QUOTE_REGISTRATION_OWNER)');
   }
-  const ownerRec = findUser(targetOwner);
-  if (!ownerRec || ownerRec.role !== 'admin' || ownerRec.disabled) {
-    throw new Error('公开注册归属管理员不可用');
-  }
-  const u = createUser(name, pw, 'user', { ownerAdmin: ownerRec.username });
-  return { username: u.username, role: u.role, ownerAdmin: u.ownerAdmin, createdAt: u.createdAt };
+  return withUsersLock(() => {
+    const existing = loadUsers(true);
+    if (existing.some(x => x.username.toLowerCase() === name.toLowerCase())) {
+      throw new Error('这个用户名已经被注册了');
+    }
+    const ownerRec = existing.find(x => x.username.toLowerCase() === targetOwner.toLowerCase());
+    if (!ownerRec || ownerRec.role !== 'admin' || ownerRec.disabled) {
+      throw new Error('公开注册归属管理员不可用');
+    }
+    const u = createUser(name, pw, 'user', { ownerAdmin: ownerRec.username });
+    return { username: u.username, role: u.role, ownerAdmin: u.ownerAdmin, createdAt: u.createdAt };
+  });
 }
 
 function setPassword(username, password) {
   if (!password || String(password).length < 8) throw new Error('密码至少 8 位');
   if (String(password).length > 128) throw new Error('密码不能超过 128 位');
-  const users = loadUsers();
-  const u = users.find(x => x.username.toLowerCase() === String(username).toLowerCase());
-  if (!u) throw new Error('用户不存在: ' + username);
-  const { salt, hash } = hashPassword(password);
-  u.salt = salt; u.hash = hash;
-  u.mustChangePassword = false;
-  u.sessionVersion = Number(u.sessionVersion || 0) + 1;
-  u.changedAt = new Date().toISOString();
-  saveUsers(users);
-  return u;
+  return withUsersLock(() => {
+    const users = loadUsers(true);
+    const u = users.find(x => x.username.toLowerCase() === String(username).toLowerCase());
+    if (!u) throw new Error('用户不存在: ' + username);
+    const { salt, hash } = hashPassword(password);
+    u.salt = salt; u.hash = hash;
+    u.mustChangePassword = false;
+    u.sessionVersion = Number(u.sessionVersion || 0) + 1;
+    u.changedAt = new Date().toISOString();
+    saveUsers(users);
+    return u;
+  });
 }
 
 /** 撤销某个用户的全部无状态会话。 */
 function revokeSessions(username) {
-  const users = loadUsers();
-  const u = users.find(x => x.username.toLowerCase() === String(username).toLowerCase());
-  if (!u) return false;
-  u.sessionVersion = Number(u.sessionVersion || 0) + 1;
-  u.sessionsRevokedAt = new Date().toISOString();
-  saveUsers(users);
-  return true;
+  return withUsersLock(() => {
+    const users = loadUsers(true);
+    const u = users.find(x => x.username.toLowerCase() === String(username).toLowerCase());
+    if (!u) return false;
+    u.sessionVersion = Number(u.sessionVersion || 0) + 1;
+    u.sessionsRevokedAt = new Date().toISOString();
+    saveUsers(users);
+    return true;
+  });
 }
 
 function adminResetPassword(username, password) {
-  const users = loadUsers();
-  const u = users.find(x => x.username.toLowerCase() === String(username).toLowerCase());
-  if (!u) throw new Error('用户不存在: ' + username);
   if (!password || String(password).length < 8) throw new Error('密码至少 8 位');
   if (String(password).length > 128) throw new Error('密码不能超过 128 位');
-  const { salt, hash } = hashPassword(password);
-  u.salt = salt;
-  u.hash = hash;
-  u.mustChangePassword = true;
-  u.sessionVersion = Number(u.sessionVersion || 0) + 1;
-  u.changedAt = new Date().toISOString();
-  saveUsers(users);
-  return u;
+  return withUsersLock(() => {
+    const users = loadUsers(true);
+    const u = users.find(x => x.username.toLowerCase() === String(username).toLowerCase());
+    if (!u) throw new Error('用户不存在: ' + username);
+    const { salt, hash } = hashPassword(password);
+    u.salt = salt;
+    u.hash = hash;
+    u.mustChangePassword = true;
+    u.sessionVersion = Number(u.sessionVersion || 0) + 1;
+    u.changedAt = new Date().toISOString();
+    saveUsers(users);
+    return u;
+  });
 }
 
 function setDisabled(username, disabled) {
-  const users = loadUsers();
-  const u = users.find(x => x.username.toLowerCase() === String(username).toLowerCase());
-  if (!u) throw new Error('用户不存在: ' + username);
-  u.disabled = !!disabled;
-  u.sessionVersion = Number(u.sessionVersion || 0) + 1;
-  u.disabledAt = disabled ? new Date().toISOString() : null;
-  u.updatedAt = new Date().toISOString();
-  saveUsers(users);
-  return u;
+  return withUsersLock(() => {
+    const users = loadUsers(true);
+    const u = users.find(x => x.username.toLowerCase() === String(username).toLowerCase());
+    if (!u) throw new Error('用户不存在: ' + username);
+    u.disabled = !!disabled;
+    u.sessionVersion = Number(u.sessionVersion || 0) + 1;
+    u.disabledAt = disabled ? new Date().toISOString() : null;
+    u.updatedAt = new Date().toISOString();
+    saveUsers(users);
+    return u;
+  });
 }
 
 function appendAudit(event) {
@@ -404,33 +497,42 @@ function readAudit(limit) {
 }
 
 function recordLogin(username, meta) {
-  const users = loadUsers();
-  const u = users.find(x => x.username.toLowerCase() === String(username).toLowerCase());
-  if (!u) return false;
-  const info = meta || {};
-  const at = new Date().toISOString();
-  const ip = info.ip ? String(info.ip).slice(0, 64) : null;
-  const userAgent = info.userAgent ? String(info.userAgent).slice(0, 240) : null;
-  u.lastLoginAt = at;
-  u.lastLoginIp = ip;
-  u.lastLoginUserAgent = userAgent;
-  u.loginHistory = Array.isArray(u.loginHistory) ? u.loginHistory : [];
-  u.loginHistory.unshift({ at, ip, userAgent });
-  u.loginHistory = u.loginHistory.slice(0, 20);
-  saveUsers(users);
-  appendAudit({ at, actor: u.username, action: 'login', target: u.username, ip, userAgent });
+  const entry = withUsersLock(() => {
+    const users = loadUsers(true);
+    const u = users.find(x => x.username.toLowerCase() === String(username).toLowerCase());
+    if (!u) return null;
+    const info = meta || {};
+    const at = new Date().toISOString();
+    const ip = info.ip ? String(info.ip).slice(0, 64) : null;
+    const userAgent = info.userAgent ? String(info.userAgent).slice(0, 240) : null;
+    u.lastLoginAt = at;
+    u.lastLoginIp = ip;
+    u.lastLoginUserAgent = userAgent;
+    u.loginHistory = Array.isArray(u.loginHistory) ? u.loginHistory : [];
+    u.loginHistory.unshift({ at, ip, userAgent });
+    u.loginHistory = u.loginHistory.slice(0, 20);
+    saveUsers(users);
+    return { at, username: u.username, ip, userAgent };
+  });
+  if (!entry) return false;
+  appendAudit({
+    at: entry.at, actor: entry.username, action: 'login',
+    target: entry.username, ip: entry.ip, userAgent: entry.userAgent,
+  });
   return true;
 }
 
 function deleteUser(username) {
-  const users = loadUsers();
-  const i = users.findIndex(x => x.username.toLowerCase() === String(username).toLowerCase());
-  if (i < 0) throw new Error('用户不存在: ' + username);
-  if (users.length === 1) throw new Error('至少要留一个用户');
-  if (users[i].role === 'admin') throw new Error('管理员账号不能删除');
-  const [u] = users.splice(i, 1);
-  saveUsers(users);
-  return u;
+  return withUsersLock(() => {
+    const users = loadUsers(true);
+    const i = users.findIndex(x => x.username.toLowerCase() === String(username).toLowerCase());
+    if (i < 0) throw new Error('用户不存在: ' + username);
+    if (users.length === 1) throw new Error('至少要留一个用户');
+    if (users[i].role === 'admin') throw new Error('管理员账号不能删除');
+    const [u] = users.splice(i, 1);
+    saveUsers(users);
+    return u;
+  });
 }
 
 function listUsers() {
@@ -448,9 +550,11 @@ function listUsers() {
 
 /** 把旧账号库的归属字段持久化到磁盘。 */
 function migrateUsers() {
-  const users = loadUsers();
-  saveUsers(users);
-  return users;
+  return withUsersLock(() => {
+    const users = loadUsers(true);
+    saveUsers(users);
+    return users;
+  });
 }
 
 // ---------------- 会话 (无状态, HMAC 签名 cookie) ----------------
@@ -534,6 +638,7 @@ function cookieHeader(value, maxAgeSec, secure) {
 
 const attempts = new Map();        // ip -> {count, until, seenAt}
 const accountAttempts = new Map(); // username(lower) -> {count, until, seenAt}
+const tokenAttempts = new Map();   // ip -> {count, until, seenAt}
 const registrations = new Map();   // ip -> {count, until, startedAt}  注册限流: 1 小时最多 5 个
 const RATE_MAP_LIMIT = 10000;
 const REGISTER_WINDOW_MS = 60 * 60 * 1000;
@@ -641,11 +746,35 @@ function clearAccountFail(username) {
   if (key) accountAttempts.delete(key);
 }
 
-/* ---------------- 被锁的 IP (只有管理员能看/解封) ---------------- */
+function checkTokenRate(ip) {
+  const a = tokenAttempts.get(ip);
+  if (!a) return true;
+  if (a.until && Date.now() > a.until) { tokenAttempts.delete(ip); return true; }
+  if (!a.until && a.seenAt && Date.now() - a.seenAt > LOGIN_IDLE_MS) {
+    tokenAttempts.delete(ip);
+    return true;
+  }
+  return a.count < 10;
+}
+
+function noteTokenFail(ip) {
+  const a = tokenAttempts.get(ip) || { count: 0, until: 0 };
+  const wasLocked = !!a.until;
+  a.count++;
+  a.seenAt = Date.now();
+  if (a.count >= 10) a.until = Date.now() + 5 * 60 * 1000;
+  tokenAttempts.set(ip, a);
+  trimRateMap(tokenAttempts);
+  return !wasLocked && !!a.until;
+}
+
+function clearTokenFail(ip) { tokenAttempts.delete(ip); }
+
+/* ---------------- 被锁的 IP / 账号 (只有总管理员能看/解封) ---------------- */
 
 /**
- * 列出当前被锁的 IP。
- * kind: 'login' = 登录失败被锁, 'register' = 注册太频繁被锁
+ * 列出当前被锁的 IP 与账号。
+ * kind: 'login' = IP登录失败, 'register' = 注册频繁, 'account' = 账号失败锁定, 'token' = 管理令牌失败
  */
 function listRateLocks() {
   const now = Date.now();
@@ -662,26 +791,33 @@ function listRateLocks() {
   };
   push(attempts, 'login');
   push(registrations, 'register');
+  push(accountAttempts, 'account');
+  push(tokenAttempts, 'token');
   return out.sort((a, b) => a.until < b.until ? -1 : 1);
 }
 
-/** 解封一个 IP (两种类型都清掉) */
+/** 解封一个 IP 或账号 (所有类型都清掉) */
 function unlockRate(ip) {
-  const hadLogin = attempts.delete(ip);
-  const hadReg = registrations.delete(ip);
-  return { ip, cleared: hadLogin || hadReg };
+  const key = String(ip || '').trim();
+  const hadLogin = attempts.delete(key);
+  const hadReg = registrations.delete(key);
+  const hadAccount = accountAttempts.delete(key.toLowerCase());
+  const hadToken = tokenAttempts.delete(key);
+  return { ip: key, cleared: hadLogin || hadReg || hadAccount || hadToken };
 }
 
 /** 全部解封 */
 function clearAllRates() {
-  const n = attempts.size + registrations.size + accountAttempts.size;
+  const n = attempts.size + registrations.size + accountAttempts.size + tokenAttempts.size;
   attempts.clear();
   registrations.clear();
   accountAttempts.clear();
+  tokenAttempts.clear();
   return { cleared: n };
 }
 
 module.exports = {
+  isValidUsername,
   createUser, registerUser, setPassword, adminResetPassword, setDisabled, recordLogin,
   revokeSessions, deleteUser, listUsers, findUser, isAccountDisabled,
   findSystemAdmin, findAdmins, migrateUsers, normalizeUsers,
@@ -691,6 +827,7 @@ module.exports = {
   makeSession, readSession, cookieHeader,
   checkRate, noteFail, clearFail,
   checkAccountRate, noteAccountFail, clearAccountFail,
+  checkTokenRate, noteTokenFail, clearTokenFail,
   checkRegRate, noteRegistration,
   listRateLocks, unlockRate, clearAllRates,
   getSecret, USERS, DATA_DIR,

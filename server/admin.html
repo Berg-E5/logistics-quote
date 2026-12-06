@@ -739,7 +739,7 @@ createApp({
       clearTimeout(filterTimer);
       filterTimer = setTimeout(() => loadRows(false).catch(e => loadErr.value = e.message), 220);
     }
-    function setPage(p) { page.value = p; loadRows(false); }
+    function setPage(p) { page.value = p; loadRows(false).catch(e => { loadErr.value = e.message; }); }
 
     /** 档位最多的几个渠道 (给分布条做文字摘要) */
     const topSheets = computed(() => summary.value.slice()
@@ -758,7 +758,7 @@ createApp({
       fSheet.value = (fSheet.value === sheet) ? '' : sheet;
       applyFilter();
     }
-    function setSize(n) { size.value = n; page.value = 1; loadRows(false); }
+    function setSize(n) { size.value = n; page.value = 1; loadRows(false).catch(e => { loadErr.value = e.message; }); }
 
     /* ---------------- 整表导入 ---------------- */
     async function uploadTable(file, isWelcome) {
@@ -840,7 +840,9 @@ createApp({
         + (r.lockedPreserved ? ` · 锁定保留 ${r.lockedPreserved} 档` : '');
       const html = buildReport(rep);
       if (isWelcome) welReport.value = html; else impReport.value = html;
+      await refreshVersion();
       await loadAll();
+      await loadLocks();
       await fillFilters();
     }
 
@@ -908,6 +910,10 @@ createApp({
     /* ---------------- 新增费率档 ---------------- */
     async function addRate() {
       addErr.value = ''; addMsg.value = '';
+      if (n.mode === 'firstnext' && (n.nextkg === '' || n.nextkg === null || n.nextkg === undefined)) {
+        addErr.value = '首续重模式必须填写续重价';
+        return;
+      }
       const body = {
         sheet: n.sheet.trim(), country: n.country.trim(),
         zone: n.zone.trim() || '-', line: n.line.trim() || '-',
@@ -923,6 +929,7 @@ createApp({
         const r = await A.api('/api/rates', { method: 'POST', body });
         addMsg.value = `已新增 · 数据版本 v${r.rev}`;
         n.sheet = ''; n.country = ''; n.price = ''; n.nextkg = '';
+        await refreshVersion();
         await loadAll();
         await fillFilters();
       } catch (e) { addErr.value = e.message; }
@@ -950,6 +957,12 @@ createApp({
         rev.value = v.rev;
         if (v.updatedAt) updatedAt.value = v.updatedAt;
       } catch (e) { /* ignore */ }
+    }
+
+    async function refreshAll() {
+      await refreshVersion();
+      await loadAll();
+      await loadLocks();
     }
 
     async function logout() {
@@ -1002,7 +1015,7 @@ createApp({
       countText, lockCountText, MODE_CN, toasts, chips, clearChip, clearAllFilters, updatedText,
       onEdit, markDirty, saveRow, toggleLock, applyFilter, setPage, setSize, exportDivs, chColor,
       barPx, toggleSheet, topSheets,
-      uploadTable, addRate, afterLogin, logout, refreshVersion, loadAll,
+      uploadTable, addRate, afterLogin, logout, refreshVersion, loadAll, refreshAll,
     };
   },
   template: `
@@ -1025,7 +1038,7 @@ createApp({
         :links="[]"
         @logout="logout"
         @password="showPwd = true"
-        @refresh="loadAll"
+        @refresh="refreshAll"
       />
 
       <main>

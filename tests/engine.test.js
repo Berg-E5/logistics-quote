@@ -177,3 +177,50 @@ test('normalizeData 过滤非数字 countryDiv 防止存储型 XSS', () => {
   });
   assert.equal(data.groups[0].countryDiv, undefined);
 });
+
+test('altMaxDim 命中后仍校验重量/围长，且 preferRates 不重复收超尺寸费', () => {
+  const lim = { maxDim: [55, 40, 35], altMaxDim: [68, 43, 43], maxWt: 20 };
+  const group = {
+    sheet: '云途测试', country: '美国', zone: '-', line: '-',
+    mode: 'band', div: 6000, countryDiv: 6000,
+    lim,
+    sur: [{ name: '超尺寸附加费', fee: 150, stack: false, cond: [{ dim_gt: [55, 40, 35] }] }],
+  };
+  const tiers = [{ mode: 'band', lo: 0, hi: 30, price: 10, fee: 0 }];
+  // 落入 altMaxDim (60×40×35) 但实重 25kg 超过 maxWt=20kg，必须拦截而非提前放行
+  const overweight = engine.quote(group, tiers, { kg: 25, L: 60, W: 40, H: 35, attr: '普货' }, null, true);
+  assert.equal(overweight.blocked, true);
+
+  // preferRates 下报价表已有超尺寸附加费时，不叠加旧规则 rule.oversizeFee
+  const rule = {
+    type: 'normal', minKg: 0.1, maxKg: 30, weightBlocks: false, div: 6000,
+    oversizeFee: { l: 55, w: 40, h: 35, fee: 150 },
+    overLimit: { l: 68, w: 43, h: 43 },
+  };
+  // 60×40×35 -> volKg = 14kg, freight = 140, surFee = 150 (不是 150+150=300)，且三边顺序无关
+  const q = engine.quote(group, tiers, { kg: 2, L: 35, W: 40, H: 60, attr: '普货' }, rule, true);
+  assert.equal(q.blocked, false);
+  assert.equal(q.freight, 140);
+  assert.equal(q.surFee, 150);
+
+  // 超重件在 weightBlocks:false 规则下也必须拦截，不得按极小体积重低价报价
+  const heavy = engine.quote(group, tiers, { kg: 50, L: 10, W: 10, H: 10, attr: '普货' }, rule, true);
+  assert.equal(heavy.blocked, true);
+
+  // 空条件 {} 与非法 dim_gt:null 必须失败关闭且不抛异常
+  const badSur = {
+    ...group,
+    sur: [
+      { name: '空条件', fee: 99, cond: [{}] },
+      { name: '坏维度', fee: 88, cond: [{ dim_gt: null }] },
+    ],
+  };
+  const safe = engine.quote(badSur, tiers, { kg: 2, L: 10, W: 10, H: 10, attr: '普货' }, null, true);
+  assert.equal(safe.surFee, 0);
+});
+
+test('根目录 index.html 与 public/index.html 必须完全一致', () => {
+  const rootHtml = fs.readFileSync(path.join(__dirname, '..', 'index.html'));
+  const pubHtml = fs.readFileSync(path.join(__dirname, '..', 'public', 'index.html'));
+  assert.deepEqual(pubHtml, rootHtml);
+});

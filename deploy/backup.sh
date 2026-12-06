@@ -122,7 +122,7 @@ if [ -n "$OFFSITE_GIT_DIR" ]; then
   git -C "$OFFSITE_GIT_DIR" add -A backups
   git -C "$OFFSITE_GIT_DIR" commit -m "backup $STAMP" >/dev/null
   git -C "$OFFSITE_GIT_DIR" branch -M quote-backup-snapshot main
-  GIT_SSH_COMMAND="ssh -i $GIT_SSH_KEY -o BatchMode=yes -o StrictHostKeyChecking=accept-new" \
+  GIT_SSH_COMMAND="ssh -i '$GIT_SSH_KEY' -o BatchMode=yes -o StrictHostKeyChecking=accept-new" \
     git -C "$OFFSITE_GIT_DIR" push --force origin main
   git -C "$OFFSITE_GIT_DIR" gc --prune=now >/dev/null 2>&1 || true
   echo "异地加密备份已推送: $OFFSITE_GIT_DIR"

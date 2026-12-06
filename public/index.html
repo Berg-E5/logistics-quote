@@ -1255,7 +1255,7 @@
   td .tag.mode { color: var(--muted); border-color: var(--line-2); }
 </style>
 <script>
-/* 主题: 首帧前定好, 否则会闪一下白/黑。内容见 public/theme.js */
+/* 主题: 首帧前定好, 否则会闪一下白/黑。 */
 (function () {
   var KEY = 'quote.theme', MODES = ['auto','light','dark'];
   var mode = 'auto';
@@ -1295,7 +1295,8 @@
       <a class="dd-item" id="adminLink" href="/admin/overview"><span>管理工作台</span></a>
       <a class="dd-item" id="changesLink" href="/admin/changes"><span>改动记录</span></a>
       <a class="dd-item" id="usersLink" href="/admin/users" style="display:none"><span>用户管理</span></a>
-      <div class="dd-sep"></div>
+      <div class="dd-sep" id="adminSep"></div>
+      <button class="dd-item" id="changePwdBtn"><span>修改密码</span></button>
       <button class="dd-item danger" id="logout"><span>退出登录</span></button>
     </div>
   </span>
@@ -1329,7 +1330,7 @@
       <ul class="glist">
         <li>多渠道实时比价，自动标出最低价</li>
         <li>体积重按各渠道除数自动换算</li>
-        <li>汇率取中行现汇卖出价</li>
+        <li>汇率取中行外汇牌价</li>
         <li>时效、尺寸限制、附加费逐行提示</li>
       </ul>
     </div>
@@ -1351,11 +1352,13 @@
         <p>账号已经登录，但前台没有可计算的渠道数据。</p>
         <a class="primary" href="/admin/import">去导入价格表</a>
         <a href="/admin/overview">进入管理工作台</a>
+        <button type="button" id="gAdminLogout" style="margin-top:6px">退出登录</button>
       </div>
       <div class="gnodata" id="gUserNoData" hidden>
         <b>所属管理员尚未导入价格表</b>
         <p>账号登录成功，但当前工作区还没有可用于报价的渠道。</p>
         <a href="/">刷新页面</a>
+        <button type="button" id="gUserLogout" style="margin-top:6px">退出登录</button>
       </div>
       <div class="gfoot">
         账号由管理员创建<br>
@@ -1385,18 +1388,20 @@
   </div>
 </div>
 
-<!-- 首次登录 / 管理员重置密码后，必须改密 -->
+<!-- 修改密码弹窗（支持强制首登改密与自主修改密码） -->
 <div class="modal" id="forcepwdmodal" style="display:none">
   <div class="mbox">
-    <h3>请先设置新密码</h3>
-    <p class="muted" style="margin:0 0 14px;font-size:12.5px">
+    <h3 id="forcepwdtitle">请先设置新密码</h3>
+    <p id="forcepwdhint" class="muted" style="margin:0 0 14px;font-size:12.5px">
       <b id="forcepwduser"></b> 首次登录或密码被管理员重置，必须修改密码后才能查看价格表。
     </p>
-    <label>当前临时密码<input id="forceOld" type="password" autocomplete="current-password"></label>
+    <label>当前密码<input id="forceOld" type="password" autocomplete="current-password"></label>
     <label>新密码<input id="forceNew" type="password" autocomplete="new-password"></label>
     <label>确认新密码<input id="forceNew2" type="password" autocomplete="new-password"></label>
     <div class="err" id="forceErr"></div>
     <div class="row">
+      <button id="forceCancel" hidden>取消</button>
+      <button id="forceLogout">退出登录</button>
       <button class="primary" id="forceSave" style="flex:1">保存新密码</button>
     </div>
   </div>
@@ -1632,10 +1637,9 @@
 </div>
 
 <script src="engine.js"></script>
-<script src="data_v2.js"></script>
 <script>
-// 数据来源: 内嵌快照 (data_v2.js) 作离线兜底, 线上优先取后端 /api/data
-let DATA = window.DATA;
+// 数据来源: 线上仅从 /api/data 拉取 (避免重复下载整表); 本地双击 file:// 时动态加载同目录 data_v2.js
+let DATA = window.DATA || null;
 let DATA_REV = null, DATA_UPDATED = null, DATA_FROM = 'offline';
 let DATA_SCOPE = null, DATA_MINE = false;   // 数据归属: scope=用户名, mine=是否本人
 let CURRENT_USER = '', CURRENT_ROLE = '', CURRENT_SCOPE = '', CURRENT_MUST_CHANGE = false;
@@ -1715,14 +1719,52 @@ function themeWatchSystem() {
   if (gbtn) gbtn.addEventListener('click', themeCycle);
 })();
 
-/** 从后端拉数据; 失败就继续用内嵌快照 (双击打开也能用) */
+let SESSION_REVOKED_HANDLED = false;
+function handleSessionRevoked() {
+  if (SESSION_REVOKED_HANDLED || !location.protocol.startsWith('http')) return;
+  SESSION_REVOKED_HANDLED = true;
+  DATA = null;
+  DATA_REV = null;
+  CURRENT_USER = '';
+  CURRENT_ROLE = '';
+  CURRENT_SCOPE = '';
+  CURRENT_MUST_CHANGE = false;
+  closeUserMenu();
+  closeHistory();
+  if ($('forcepwdmodal')) $('forcepwdmodal').style.display = 'none';
+  if ($('sync')) {
+    $('sync').textContent = '登录已失效，请重新登录';
+    $('sync').className = 'sync';
+  }
+  showGate('登录状态已失效或账号已停用，请重新登录。');
+  refreshLoginState();
+}
+
+/** 仅本地 file:// 离线打开时动态加载同目录 data_v2.js */
+function loadOfflineDataScript() {
+  return new Promise(resolve => {
+    if (window.DATA) { DATA = window.DATA; return resolve(true); }
+    const s = document.createElement('script');
+    s.src = 'data_v2.js';
+    s.onload = () => { DATA = window.DATA || null; resolve(!!DATA); };
+    s.onerror = () => resolve(false);
+    document.head.appendChild(s);
+  });
+}
+
+/** 从后端拉数据; 401 时立即锁定前台，避免被停用/踢下线账号继续报价 */
 async function loadRemoteData() {
   if (!location.protocol.startsWith('http')) return false;
   try {
-    const r = await fetch('/api/data', { cache: 'no-store' });
+    const r = await fetch('/api/data', { cache: 'no-store', credentials: 'same-origin' });
+    if (r.status === 401) {
+      if (DATA || CURRENT_USER) handleSessionRevoked();
+      return false;
+    }
     if (!r.ok) throw new Error('HTTP ' + r.status);
     const j = await r.json();
     if (!j || !j.data) throw new Error('后端没有数据');
+    SESSION_REVOKED_HANDLED = false;
     DATA = j.data;
     DATA_REV = j.rev;
     DATA_UPDATED = j.updatedAt;
@@ -1734,17 +1776,21 @@ async function loadRemoteData() {
     updateScopeBadge();
     return true;
   } catch (e) {
-    console.warn('取后端数据失败, 用本地快照:', e.message);
+    console.warn('取后端数据失败:', e.message);
     return false;
   }
 }
 
-// 服务端实时汇率 (每 1 小时自动抓一次)。拿不到就用页面内嵌的快照。
+// 服务端实时汇率 (每 60 秒自动抓一次)。拿不到就用页面内嵌的快照。
 let FX_LIVE = false;
 async function loadLiveFx() {
   if (!location.protocol.startsWith('http')) return;
   try {
-    const r = await fetch('/api/fx', { cache: 'no-store' });
+    const r = await fetch('/api/fx', { cache: 'no-store', credentials: 'same-origin' });
+    if (r.status === 401) {
+      if (DATA || CURRENT_USER) handleSessionRevoked();
+      return;
+    }
     if (!r.ok) throw new Error('HTTP ' + r.status);
     const j = await r.json();
     if (!j || !j.rates || !Object.keys(j.rates).length) return;
@@ -1762,7 +1808,7 @@ async function loadLiveFx() {
     if (j.source) FX_SOURCE = j.source;
     FX_LIVE = true;
     // 用户手动改过汇率就别覆盖 (只有还等于旧参考值时才自动换新)
-    if (changed && cur && (boxVal === '' || String(oldRef) === String(boxVal))) {
+    if (changed && cur && FX_REF[cur] && (boxVal === '' || String(oldRef) === String(boxVal))) {
       $('fx').value = FX_REF[cur];
     }
     $('fxdate').textContent = `实时汇率 ${FX_PUBLISHED || FX_DATE} · ${fxSourceCn() || '服务端自动刷新'}`;
@@ -1775,12 +1821,14 @@ async function loadLiveFx() {
 async function watchVersion() {
   if (!location.protocol.startsWith('http')) return;
   setInterval(async () => {
+    if (!DATA) return;
     try {
-      const r = await fetch('/api/version', { cache: 'no-store' });
+      const r = await fetch('/api/version', { cache: 'no-store', credentials: 'same-origin' });
       const v = await r.json();
       if (v.rev && DATA_REV && v.rev !== DATA_REV) {
         if (await loadRemoteData()) {
           refreshCountryAndChannelFilters();
+          renderDataMeta();
           updateSyncAndWorkspaceMeta();
           render();
           flashSync();
@@ -1884,7 +1932,7 @@ async function refreshLoginState() {
       $('ddRole').textContent = roleCn + (j.dataScope ? ' · 工作区 ' + j.dataScope : '');
       const ul = $('usersLink');
       if (ul) ul.style.display = (j.role === 'admin') ? '' : 'none';
-      for (const id of ['adminLink', 'changesLink']) {
+      for (const id of ['adminLink', 'changesLink', 'adminSep']) {
         const el = $(id);
         if (el) el.style.display = (j.role === 'admin') ? '' : 'none';
       }
@@ -1892,7 +1940,7 @@ async function refreshLoginState() {
       if ($('gLoginFields')) $('gLoginFields').hidden = noData;
       if ($('gAdminNoData')) $('gAdminNoData').hidden = !(noData && j.role === 'admin');
       if ($('gUserNoData')) $('gUserNoData').hidden = !(noData && j.role === 'user');
-      if (j.mustChangePassword) openForcePassword(j.user);
+      if (j.mustChangePassword) openForcePassword(j.user, true);
       else $('forcepwdmodal').style.display = 'none';
       updateWorkspaceStatus(j);
     } else {
@@ -1934,14 +1982,24 @@ function openLoginModal() {
 }
 function closeLoginModal() { $('loginmodal').style.display = 'none'; }
 
-function openForcePassword(user) {
+let FORCE_PWD_REQUIRED = false;
+function openForcePassword(user, required) {
+  FORCE_PWD_REQUIRED = required !== false;
   $('forcepwduser').textContent = user || '';
+  if ($('forcepwdtitle')) $('forcepwdtitle').textContent = FORCE_PWD_REQUIRED ? '请先设置新密码' : '修改密码';
+  if ($('forcepwdhint')) $('forcepwdhint').hidden = !FORCE_PWD_REQUIRED;
+  if ($('forceCancel')) $('forceCancel').hidden = FORCE_PWD_REQUIRED;
+  if ($('forceLogout')) $('forceLogout').hidden = !FORCE_PWD_REQUIRED;
   $('forceErr').textContent = '';
   $('forceOld').value = '';
   $('forceNew').value = '';
   $('forceNew2').value = '';
   $('forcepwdmodal').style.display = 'flex';
   $('forceOld').focus();
+}
+function closeForcePassword() {
+  if (FORCE_PWD_REQUIRED) return;
+  $('forcepwdmodal').style.display = 'none';
 }
 
 async function submitForcePassword() {
@@ -2010,12 +2068,20 @@ if (gGo) {
   $('gPass').onkeydown = e => { if (e.key === 'Enter') gGo.click(); };
 }
 
-$('logout').onclick = async () => {
+async function doLogout() {
   closeUserMenu();
+  try { localStorage.removeItem(historyKey()); } catch (e) { /* ignore */ }
   try { await apiPost('/api/logout', {}); } catch (e) { /* ignore */ }
   await refreshLoginState();
   location.reload();
-};
+}
+$('logout').onclick = doLogout;
+if ($('gAdminLogout')) $('gAdminLogout').onclick = doLogout;
+if ($('gUserLogout')) $('gUserLogout').onclick = doLogout;
+if ($('forceLogout')) $('forceLogout').onclick = doLogout;
+if ($('forceCancel')) $('forceCancel').onclick = closeForcePassword;
+if ($('forcepwdmodal')) $('forcepwdmodal').onclick = e => { if (e.target === $('forcepwdmodal')) closeForcePassword(); };
+if ($('changePwdBtn')) $('changePwdBtn').onclick = () => { closeUserMenu(); openForcePassword(CURRENT_USER, false); };
 
 $('userchip').onclick = (e) => {
   e.stopPropagation();
@@ -2028,7 +2094,7 @@ document.addEventListener('click', (e) => {
   if (um && !um.contains(e.target)) closeUserMenu();
 });
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape') { closeUserMenu(); closeLoginModal(); closeHistory(); }
+  if (e.key === 'Escape') { closeUserMenu(); closeLoginModal(); closeHistory(); closeForcePassword(); }
 });
 
 function flashSync() {
@@ -2057,8 +2123,11 @@ function showGate(msg) {
   const g = $('gate');
   if (!g) return;
   if (msg) {
-    const p = g.querySelector('.gcard p.muted');
-    if (p) p.innerHTML = msg;
+    const p = g.querySelector('.gcard p.gmuted');
+    if (p) p.textContent = msg;
+  }
+  if (!location.protocol.startsWith('http') && $('gLoginFields')) {
+    $('gLoginFields').hidden = true;
   }
   g.hidden = false;
   document.body.classList.add('locked');
@@ -2099,7 +2168,7 @@ let FX_PUBLISHED = '2026-11-11 10:05';    // 牌价发布时间 (线上从服务
 let FX_SOURCE = 'boc.cn';       // 汇率来源代码 (同上)
 // fx.json 的 source 字段 -> 人话
 const FX_SRC_CN = {
-  'boc.cn': '中国银行现汇卖出价',
+  'boc.cn': '中国银行外汇牌价',
   'open.er-api.com': '国际中间价',
   'frankfurter.app': '欧洲央行定盘价',
 };
@@ -2245,7 +2314,7 @@ function renderCmp(res, list, best) {
   for (const r of top) {
     const rel = (r.total - lo) / span;          // 0 = 最便宜, 1 = 最贵
     const w = 100 - 70 * rel;                     // 100 → 30
-    const isBest = r.isBest;
+    const isBest = best ? (rowKey(r) === rowKey(best)) : r.isBest;
     const isPicked = PICKED === rowKey(r);
     const diff = lo > 0 ? (r.total - lo) / lo * 100 : 0;
     html += '<div class="cmpr' + (isBest ? ' is-best' : '') + (isPicked ? ' is-picked' : '') + '">' +
@@ -2829,6 +2898,23 @@ function restoreHistory(id) {
   closeHistory();
 }
 
+function renderDataMeta() {
+  if (!DATA || !DATA.meta) return;
+  $('meta').innerHTML =
+    '<span class="mstats">' +
+      '<span class="ms"><b>' + num(DATA.meta.channels) + '</b><span>个渠道</span></span>' +
+      '<span class="ms"><b>' + num(DATA.meta.groups) + '</b><span>条报价</span></span>' +
+      '<span class="ms"><b>' + num(DATA.meta.tiers) + '</b><span>条费率档</span></span>' +
+      '<span class="mnote">覆盖 ' + num(DATA.meta.countriesAll || DATA.meta.countries) +
+        ' 个国家/地区 · 可选 ' + num(DATA.meta.countries) + ' 个</span>' +
+    '</span>';
+  const cl = DATA.meta.channelList || [];
+  $('chancount').textContent = cl.length;
+  $('chans').innerHTML = cl.map(c =>
+    `<span class="ctag${c.attr.includes('带电') ? ' b' : ''}${c.attr.includes('普货') ? ' p' : ''}">` +
+    `${esc(c.sheet)}<i>${num(c.groups)}</i></span>`).join('');
+}
+
 function init() {
   if (!DATA) {
     // 线上没登录时 data_v2.js 只给空壳; 本地文件缺失也是这个分支
@@ -2869,14 +2955,7 @@ function init() {
     ATTR = '带电';
     for (const x of $('attr').children) x.classList.toggle('on', x.dataset.v === '带电');
   }
-  $('meta').innerHTML =
-    '<span class="mstats">' +
-      '<span class="ms"><b>' + num(DATA.meta.channels) + '</b><span>个渠道</span></span>' +
-      '<span class="ms"><b>' + num(DATA.meta.groups) + '</b><span>条报价</span></span>' +
-      '<span class="ms"><b>' + num(DATA.meta.tiers) + '</b><span>条费率档</span></span>' +
-      '<span class="mnote">覆盖 ' + num(DATA.meta.countriesAll || DATA.meta.countries) +
-        ' 个国家/地区 · 可选 ' + num(DATA.meta.countries) + ' 个</span>' +
-    '</span>';
+  renderDataMeta();
   const sync = $('sync');
   if (sync) {
     if (DATA_FROM === 'server' && DATA_REV) {
@@ -2891,7 +2970,6 @@ function init() {
   }
 
   // 渠道清单
-  const cl = DATA.meta.channelList || [];
   const channelFilter = $('fChannel');
   if (channelFilter) {
     const selected = channelFilter.value;
@@ -2900,19 +2978,15 @@ function init() {
         `<option value="${esc(s)}">${esc(s)}</option>`).join('');
     if ([...channelFilter.options].some(o => o.value === selected)) channelFilter.value = selected;
   }
-  $('chancount').textContent = cl.length;
-  $('chans').innerHTML = cl.map(c =>
-    `<span class="ctag${c.attr.includes('带电') ? ' b' : ''}${c.attr.includes('普货') ? ' p' : ''}">` +
-    `${esc(c.sheet)}<i>${c.groups}</i></span>`).join('');
 
   for (const id of ['country', 'kg', 'L', 'W', 'H', 'buy', 'recv', 'margin', 'extra', 'fx']) {
     $(id).addEventListener('input', render);
     $(id).addEventListener('change', render);
   }
-  // 换国家时换成该国的参考汇率 (汇率跟随国家; 需要别的汇率时选完国家再手改)
+  // 换国家时换成该国的参考汇率；未收录汇率的国家清空输入框，避免沿用上一国汇率算错当地售价
   sel.addEventListener('change', () => {
     const ref = FX_REF[sel.value];
-    if (ref) $('fx').value = ref;
+    $('fx').value = ref ? ref : '';
     render();
   });
   $('q').addEventListener('input', render);
@@ -2967,7 +3041,13 @@ $('resetFilters').onclick = () => {
 };
 
 (async function boot() {
-  await loadRemoteData();
+  if (location.protocol.startsWith('http')) {
+    await loadRemoteData();
+    await refreshLoginState();
+  } else {
+    await loadOfflineDataScript();
+    await refreshLoginState();
+  }
   init();
   // 没数据 = 没登录 (线上) 或文件缺失 (本地): 把登录墙亮起来
   if (!DATA) {
@@ -2978,7 +3058,6 @@ $('resetFilters').onclick = () => {
     return;
   }
   await loadLiveFx();
-  await refreshLoginState();
   watchVersion();
   // 每 30 秒同步一次汇率 (服务端每分钟抓一次中行牌价, 端到端最多约 90 秒)
   setInterval(loadLiveFx, 30 * 1000);

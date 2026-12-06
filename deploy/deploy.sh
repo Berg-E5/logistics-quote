@@ -44,21 +44,31 @@ tar czf - --exclude='__pycache__' --exclude='*.pyc' --exclude='*.xlsx' \
     rm -f '$REMOTE_DIR/public/data_v2.js'
   "
 
-echo "[2/6] 更新锁定 Python 环境并备份当前数据"
+  echo "[2/6] 更新锁定 Python 环境并备份当前数据"
 ssh "${SSH_OPTS[@]}" "$HOST" "
   set -e
   export DEBIAN_FRONTEND=noninteractive
-  command -v node >/dev/null 2>&1 || { echo '服务器缺 Node 18+'; exit 1; }
+  command -v node >/dev/null 2>&1 || { echo '服务器缺 Node 22+'; exit 1; }
   node -v
   command -v python3 >/dev/null 2>&1 || { echo '服务器缺 python3'; exit 1; }
-  python3 -m venv '$REMOTE_DIR/.venv' 2>/dev/null ||
-    { apt-get update && apt-get install -y --no-install-recommends python3-venv &&
-      python3 -m venv '$REMOTE_DIR/.venv'; }
+  if ! python3 -m venv '$REMOTE_DIR/.venv' 2>/dev/null; then
+    if command -v apt-get >/dev/null 2>&1; then
+      apt-get update && apt-get install -y --no-install-recommends python3-venv
+    elif command -v dnf >/dev/null 2>&1; then
+      dnf install -y python3
+    elif command -v yum >/dev/null 2>&1; then
+      yum install -y python3
+    fi
+    python3 -m venv '$REMOTE_DIR/.venv'
+  fi
   '$REMOTE_DIR/.venv/bin/python' -m pip install --disable-pip-version-check --no-cache-dir \
     --only-binary=:all: --no-deps --require-hashes \
     -r '$REMOTE_DIR/deploy/python-requirements.txt'
   id -u quote >/dev/null 2>&1 || useradd --system --home-dir '$REMOTE_DIR' --shell /usr/sbin/nologin quote
-  chown -R quote:quote '$REMOTE_DIR/.venv'
+  mkdir -p '$REMOTE_DIR/data'
+  touch '$REMOTE_DIR/data_v2.js'
+  chown -R quote:quote '$REMOTE_DIR/.venv' '$REMOTE_DIR/data' '$REMOTE_DIR/data_v2.js'
+  chmod 700 '$REMOTE_DIR/data'
   install -m 0700 '$REMOTE_DIR/deploy/backup.sh' /usr/local/sbin/quote-backup
   install -m 0644 '$REMOTE_DIR/deploy/quote-backup.service' /etc/systemd/system/quote-backup.service
   install -m 0644 '$REMOTE_DIR/deploy/quote-backup.timer' /etc/systemd/system/quote-backup.timer
@@ -75,7 +85,15 @@ ssh "${SSH_OPTS[@]}" "$HOST" "
 echo "[3/6] 更新并重启后端"
 ssh "${SSH_OPTS[@]}" "$HOST" "
   set -e
-  sed 's#/var/www/quote.byberg.store#$REMOTE_DIR#g' \
+  NODE_BIN=\$(command -v node)
+  PORT=8792
+  if [ -f '$REMOTE_DIR/data/port' ]; then
+    P=\$(cat '$REMOTE_DIR/data/port' 2>/dev/null || true)
+    if printf '%s' \"\$P\" | grep -Eq '^[0-9]+$' && [ \"\$P\" -ge 8792 ] && [ \"\$P\" -le 8899 ]; then PORT=\"\$P\"; fi
+  fi
+  sed -e 's#/var/www/quote.byberg.store#$REMOTE_DIR#g' \
+      -e \"s#^ExecStart=/usr/bin/node #ExecStart=\$NODE_BIN #\" \
+      -e \"s#^Environment=PORT=8792#Environment=PORT=\$PORT#\" \
     '$REMOTE_DIR/deploy/quote-server.service' > /etc/systemd/system/quote-server.service
   systemctl daemon-reload
   systemctl enable quote-server
@@ -91,7 +109,13 @@ if ssh "${SSH_OPTS[@]}" "$HOST" "test -f /etc/letsencrypt/live/${DOMAIN}/fullcha
 else
   ssh "${SSH_OPTS[@]}" "$HOST" "
     set -e
-    apt-get install -y certbot python3-certbot-nginx
+    if command -v apt-get >/dev/null 2>&1; then
+      apt-get install -y certbot python3-certbot-nginx
+    elif command -v dnf >/dev/null 2>&1; then
+      dnf install -y certbot python3-certbot-nginx
+    elif command -v yum >/dev/null 2>&1; then
+      yum install -y certbot python3-certbot-nginx
+    fi
     certbot certonly --nginx -d '${DOMAIN}' --non-interactive --agree-tos \
       --register-unsafely-without-email
   "
@@ -100,9 +124,28 @@ fi
 echo "[5/6] 应用 nginx 配置"
 ssh "${SSH_OPTS[@]}" "$HOST" "
   set -e
-  sed 's#quote\.byberg\.store#${DOMAIN}#g' '$REMOTE_DIR/deploy/nginx-quote.conf' \
-    > /etc/nginx/sites-available/${DOMAIN}
-  ln -sf /etc/nginx/sites-available/${DOMAIN} /etc/nginx/sites-enabled/${DOMAIN}
+  PORT=8792
+  if [ -f '$REMOTE_DIR/data/port' ]; then
+    P=\$(cat '$REMOTE_DIR/data/port' 2>/dev/null || true)
+    if printf '%s' \"\$P\" | grep -Eq '^[0-9]+$' && [ \"\$P\" -ge 8792 ] && [ \"\$P\" -le 8899 ]; then PORT=\"\$P\"; fi
+  fi
+  if [ -d /etc/nginx/sites-available ]; then
+    # 与 install.sh 保持同文件名，若已有 ${DOMAIN}.conf 则更新它并避免产生重复 server_name
+    if [ -f '/etc/nginx/sites-available/${DOMAIN}.conf' ] && [ ! -f '/etc/nginx/sites-available/${DOMAIN}' ]; then
+      NGINX_SITE='/etc/nginx/sites-available/${DOMAIN}.conf'
+      NGINX_LINK='/etc/nginx/sites-enabled/${DOMAIN}.conf'
+    else
+      NGINX_SITE='/etc/nginx/sites-available/${DOMAIN}'
+      NGINX_LINK='/etc/nginx/sites-enabled/${DOMAIN}'
+    fi
+    sed -e 's#quote\.byberg\.store#${DOMAIN}#g' -e \"s#127\.0\.0\.1:8792#127.0.0.1:\$PORT#g\" \
+      '$REMOTE_DIR/deploy/nginx-quote.conf' > \"\$NGINX_SITE\"
+    ln -sf \"\$NGINX_SITE\" \"\$NGINX_LINK\"
+  else
+    mkdir -p /etc/nginx/conf.d
+    sed -e 's#quote\.byberg\.store#${DOMAIN}#g' -e \"s#127\.0\.0\.1:8792#127.0.0.1:\$PORT#g\" \
+      '$REMOTE_DIR/deploy/nginx-quote.conf' > '/etc/nginx/conf.d/quote-${DOMAIN}.conf'
+  fi
   nginx -t
   systemctl reload nginx
 "
@@ -110,7 +153,12 @@ ssh "${SSH_OPTS[@]}" "$HOST" "
 echo "[6/6] 自检"
 ssh "${SSH_OPTS[@]}" "$HOST" "
   set -e
-  code=\$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8792/api/version)
+  PORT=8792
+  if [ -f '$REMOTE_DIR/data/port' ]; then
+    P=\$(cat '$REMOTE_DIR/data/port' 2>/dev/null || true)
+    if printf '%s' \"\$P\" | grep -Eq '^[0-9]+$' && [ \"\$P\" -ge 8792 ] && [ \"\$P\" -le 8899 ]; then PORT=\"\$P\"; fi
+  fi
+  code=\$(curl -s -o /dev/null -w '%{http_code}' \"http://127.0.0.1:\$PORT/api/version\")
   [ \"\$code\" = 200 ]
   curl -sI https://${DOMAIN}/ | grep -qi 'content-security-policy:'
   curl -sI https://${DOMAIN}/ | grep -qi 'strict-transport-security:'

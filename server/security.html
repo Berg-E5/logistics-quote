@@ -22,7 +22,7 @@
 <body><div id="root"></div><script src="/vue.global.prod.js"></script><script src="/admin-common.js"></script><script>
 const A=window.QuoteAdmin;const{createApp,ref,computed,onMounted}=Vue;
 createApp({components:{AppSidebar:A.AppSidebar,AppHeader:A.AppHeader,LoginGate:A.LoginGate,PasswordModal:A.PasswordModal,DialogHost:A.DialogHost},setup(){
-  const{logged,checking,me,mustChange,afterLogin,reset:resetAuth}=A.useAuth(async()=>load());
+  const{logged,checking,me,mustChange,afterLogin,reset:resetAuth}=A.useAuth(async()=>{if(me.value.role!=='admin'){location.replace('/');return}await load()});
   const version=ref(''),users=ref([]),locks=ref([]),audit=ref([]),showPwd=ref(false),err=ref('');
   const disabled=computed(()=>users.value.filter(u=>u.disabled).length);
   const temp=computed(()=>users.value.filter(u=>u.mustChangePassword).length);
@@ -32,12 +32,14 @@ createApp({components:{AppSidebar:A.AppSidebar,AppHeader:A.AppHeader,LoginGate:A
   async function unlockAll(){if(!await A.confirmAction({title:'全部解封',message:'确定解封全部 IP 吗？',confirmText:'全部解封'}))return;try{await A.api('/api/rate-locks',{method:'DELETE'});await load();A.notify('已解封全部 IP','ok')}catch(e){err.value=e.message}}
   async function logout(){try{await A.api('/api/logout',{method:'POST'})}catch(e){}resetAuth();location.href='/'}
   function remain(s){const m=Math.floor(s/60);return m?m+' 分 '+(s%60)+' 秒':s+' 秒'}
-  const ACTION_CN={'login':'登录成功','login.locked':'登录失败锁定','login.denied':'停用账号登录被拒','account.admin.create':'新增管理员','account.user.create':'新增普通用户','account.delete':'删除普通用户','account.password.reset':'重置密码','account.password.change':'修改密码','account.disable':'停用账号','account.enable':'启用账号','account.sessions.revoke':'注销会话','account.register':'自助注册','rate-locks.clear':'解封 IP','rate-locks.clear-all':'全部解封'};
+  const ACTION_CN={'login':'登录成功','login.locked':'登录失败锁定','login.denied':'停用账号登录被拒','token.invalid':'管理令牌错误','token.locked':'令牌失败锁定','account.admin.create':'新增管理员','account.user.create':'新增普通用户','account.delete':'删除普通用户','account.password.reset':'重置密码','account.password.change':'修改密码','account.password.change.failed':'改密原密码错误','account.disable':'停用账号','account.enable':'启用账号','account.sessions.revoke':'注销会话','account.register':'自助注册','rate-locks.clear':'解封锁定','rate-locks.clear-all':'全部解封'};
+  const LOCK_KIND_CN={login:'IP登录失败',register:'注册频繁',account:'账号失败锁定',token:'令牌失败'};
+  function lockKindCn(k){return LOCK_KIND_CN[k]||k}
   function actionCn(v){return ACTION_CN[v]||v}
   onMounted(async()=>{try{await afterLogin()}catch(e){logged.value=false}});
-  return{logged,checking,me,mustChange,version,users,locks,audit,showPwd,err,disabled,temp,systemCount,load,unlock,unlockAll,remain,actionCn,afterLogin,logout};
+  return{logged,checking,me,mustChange,version,users,locks,audit,showPwd,err,disabled,temp,systemCount,load,unlock,unlockAll,remain,actionCn,lockKindCn,afterLogin,logout};
 },template:`
-<div><AppSidebar :user="logged?me.user:''" :system="me.system" :workspace="me.dataScope"/>
+<div><AppSidebar :user="logged?me.user:''" :role="me.role" :system="me.system" :workspace="me.dataScope"/>
 <AppHeader title="登录与安全" :version="version" :user="me.user" :role="me.role" :system="me.system" :workspace="me.dataScope" :workspace-meta="version" refresh :links="[]" @refresh="load" @logout="logout" @password="showPwd=true"/>
 <main>
 <template v-if="checking"><div class="gate"><p class="muted">正在检查安全状态…</p></div></template>
@@ -55,10 +57,10 @@ createApp({components:{AppSidebar:A.AppSidebar,AppHeader:A.AppHeader,LoginGate:A
       <tr v-for="u in users" :key="u.username"><td><b>{{ u.username }}</b></td><td>{{ u.system?'总管理员':(u.role==='admin'?'管理员':'普通用户') }}</td><td><span class="err" v-if="u.disabled">已停用</span><span style="color:var(--warn)" v-else-if="u.mustChangePassword">待改密</span><span class="ok" v-else>正常</span></td><td>{{ u.lastLoginAt?new Date(u.lastLoginAt).toLocaleString('zh-CN'):'从未登录' }}<div class="muted" v-if="u.lastLoginIp">{{ u.lastLoginIp }}</div></td></tr>
       </tbody></table></div>
     </section>
-    <section class="sec-panel"><div class="sec-ph"><h3>登录失败锁定</h3><button @click="unlockAll">全部解封</button></div>
-      <div class="tablewrap" v-if="locks.length"><table><thead><tr><th>IP</th><th>原因</th><th>剩余</th><th>操作</th></tr></thead><tbody>
-      <tr v-for="l in locks" :key="l.ip + ':' + l.kind"><td><code>{{ l.ip }}</code></td><td>{{ l.kind==='login'?'登录失败':'注册频繁' }}</td><td>{{ remain(l.remainSec) }}</td><td><button @click="unlock(l.ip)">解封</button></td></tr>
-      </tbody></table></div><div class="empty" v-else>当前没有被锁定的 IP</div>
+    <section class="sec-panel"><div class="sec-ph"><h3>登录与限流锁定</h3><button @click="unlockAll">全部解封</button></div>
+      <div class="tablewrap" v-if="locks.length"><table><thead><tr><th>IP / 账号</th><th>原因</th><th>剩余</th><th>操作</th></tr></thead><tbody>
+      <tr v-for="l in locks" :key="l.ip + ':' + l.kind"><td><code>{{ l.ip }}</code></td><td>{{ lockKindCn(l.kind) }}</td><td>{{ remain(l.remainSec) }}</td><td><button @click="unlock(l.ip)">解封</button></td></tr>
+      </tbody></table></div><div class="empty" v-else>当前没有被锁定的 IP 或账号</div>
     </section>
   </div>
   <section class="sec-panel audit-panel"><div class="sec-ph"><h3>安全审计</h3><span>最近 100 条 · 包含登录与账号操作</span></div>

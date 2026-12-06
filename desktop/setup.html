@@ -65,10 +65,10 @@
       <div><small>LOGISTICS QUOTE</small><h1 id="title">连接中央服务器</h1></div>
     </div>
       <p class="lead" id="lead">客户端统一使用中央服务器账号和价格表。没有服务端账户时无法登录或进入报价系统。</p>
-    <form id="form">
+    <form id="form" novalidate>
       <section class="section on" id="remotePanel">
         <label for="serverUrl">中央服务器地址</label>
-        <input id="serverUrl" type="url" autocomplete="url" placeholder="https://quote.example.com">
+        <input id="serverUrl" type="text" inputmode="url" autocomplete="url" placeholder="https://quote.example.com">
         <div class="hint">必须使用 HTTPS。客户端会验证服务器 API；本机离线模式已禁用。</div>
       </section>
 

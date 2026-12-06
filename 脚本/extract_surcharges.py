@@ -265,15 +265,17 @@ def parse_yuntu(ws):
             e["lim"].update({k: v for k, v in use_lim.items() if v is not None})
             e["text"] = (e["text"] + " " + s).strip() if e["text"] else s
             if oversize:
-                # 超过标准三边但不超过超尺寸三边 -> 加收
-                e["sur"].append({
-                    "name": "超尺寸附加费",
-                    "fee": oversize["fee"],
-                    "stack": False,
-                    "cond": [{"dim_gt": lim.get("maxDim")}],
-                    "note": f"最大 {oversize['dim'][0]:g}*{oversize['dim'][1]:g}*"
-                            f"{oversize['dim'][2]:g}cm",
-                })
+                # 超过标准三边但不超过超尺寸三边 -> 加收 (仅当标准三边 maxDim 有效时才生成 dim_gt 条件)
+                max_dim = use_lim.get("maxDim") or lim.get("maxDim")
+                if isinstance(max_dim, list) and len(max_dim) == 3:
+                    e["sur"].append({
+                        "name": "超尺寸附加费",
+                        "fee": oversize["fee"],
+                        "stack": False,
+                        "cond": [{"dim_gt": max_dim}],
+                        "note": f"最大 {oversize['dim'][0]:g}*{oversize['dim'][1]:g}*"
+                                f"{oversize['dim'][2]:g}cm",
+                    })
                 e["lim"]["altMaxDim"] = oversize["dim"]
 
     # 全局: 超尺寸附加费 150/票, 异形 150/票

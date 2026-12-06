@@ -22,11 +22,17 @@ PREFERRED = ["美国", "加拿大", "墨西哥", "澳大利亚", "英国", "法�
              "沙特阿拉伯", "阿联酋"]
 # 报价表里出现的别名 -> 规范名
 ALIAS = {"沙特": "沙特阿拉伯", "沙特阿拉伯": "沙特阿拉伯"}
-ORDER = []          # 运行期按实际覆盖情况填
+ORDER = list(PREFERRED)
 TARGET = {}         # name -> label
 
-CUR = {"美国": "USD", "加拿大": "CAD", "墨西哥": "MXN", "澳大利亚": "AUD",
-       "英国": "GBP", "沙特阿拉伯": "SAR", "阿联酋": "AED"}
+CUR = {
+    "美国": "USD", "加拿大": "CAD", "墨西哥": "MXN", "澳大利亚": "AUD",
+    "英国": "GBP", "沙特阿拉伯": "SAR", "阿联酋": "AED",
+    "波兰": "PLN", "瑞典": "SEK",
+    "法国": "EUR", "德国": "EUR", "意大利": "EUR", "西班牙": "EUR",
+    "比利时": "EUR", "爱尔兰": "EUR", "荷兰": "EUR", "奥地利": "EUR",
+    "葡萄牙": "EUR", "芬兰": "EUR", "希腊": "EUR",
+}
 DIV_SHEETS = {"欧盟P线", "欧盟D线", "英国专线", "德国专线", "美国Ⅱ号线"}
 
 
@@ -72,7 +78,7 @@ def main():
             return
         seen.add(key)
         groups.append(dict(sheet=sheet, country=country, zone=zone, line=line,
-                           attr=attr, mode=mode, div=div, cur=CUR.get(country, "EUR"),
+                           attr=attr, mode=mode, div=div, cur=CUR.get(country, ""),
                            lead=lead or "", limits=limits or ""))
 
     # ---- 通用渠道 ----
@@ -137,13 +143,20 @@ def main():
                      key=lambda c: ORDER.index(c) if c in ORDER else 99)
     missing = [c for c in ORDER if c not in covered]
 
+    src_cfg = os.path.join(SRC_DIR, "源文件路径.txt")
+    src_name = "报价表.xlsx"
+    if os.path.exists(src_cfg):
+        raw_src = open(src_cfg, encoding="utf-8").read().strip()
+        if raw_src:
+            src_name = os.path.basename(raw_src)
+
     payload = {
         # 下拉只列用户日常使用的国家; groups/tiers 保留报价表全部国家, 便于扩展
         "countries": [dict(name=c, label=c) for c in PREFERRED if c in covered],
         "groups": groups,
         "tiers": tiers,
         "meta": {
-            "source": "广州市盛途科技渠道整合报价-2026-10-26.xlsx",
+            "source": src_name,
             "channels": len({g["sheet"] for g in groups}),
             "groups": len(groups),
             "tiers": len(tiers),

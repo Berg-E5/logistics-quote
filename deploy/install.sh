@@ -75,7 +75,7 @@ node_ok() {
   command -v node >/dev/null 2>&1 || return 1
   local major
   major="$(node -v | sed 's/^v//' | cut -d. -f1)"
-  [ "${major:-0}" -ge 18 ]
+  [ "${major:-0}" -ge 22 ]
 }
 
 if command -v apt-get >/dev/null 2>&1; then
@@ -115,7 +115,7 @@ else
 fi
 
 hash -r
-node_ok || { echo "!! Node.js 安装后仍不是 18+" >&2; exit 1; }
+node_ok || { echo "!! Node.js 安装后仍不是 22+" >&2; exit 1; }
 command -v nginx >/dev/null 2>&1 || { echo "!! nginx 安装失败" >&2; exit 1; }
 command -v python3 >/dev/null 2>&1 || { echo "!! python3 安装失败" >&2; exit 1; }
 if [ "$SKIP_SSL" != "skip-ssl" ]; then
@@ -236,6 +236,11 @@ for d in server public scripts deploy 脚本; do
     echo "    $d/  已复制"
   fi
 done
+# 若先前安装留有 scripts/ 且本次从 GitHub 仓库 (脚本/) 升级，同步过去避免服务端读到旧 scripts/
+if [ -d "$SRC/脚本" ] && [ ! -d "$SRC/scripts" ] && [ -d "$DIR/scripts" ]; then
+  copy_dir "$DIR/脚本" "$DIR/scripts"
+  echo "    scripts/  已与 脚本/ 同步"
+fi
 for f in index.html engine.js data_v2.js LICENSE; do
   [ -f "$SRC/$f" ] || continue
   # 安装目录 == 解包目录时会撞上 "are the same file" 并让 set -e 掐断整个脚本
@@ -381,6 +386,18 @@ if [ "$HAVE_NGINX" = "1" ]; then
     NGINX_SITE="/etc/nginx/conf.d/quote-${DOMAIN}.conf"
     NGINX_ENABLED=""
   fi
+  NGINX_BAK=""
+  SKIP_NGINX_OVERWRITE=0
+  if [ -f "$NGINX_SITE" ] && grep -qE 'listen[[:space:]]+443\b' "$NGINX_SITE" 2>/dev/null; then
+    if [ "$SKIP_SSL" = "skip-ssl" ]; then
+      SKIP_NGINX_OVERWRITE=1
+      echo "    检测到现有 HTTPS 配置且指定 skip-ssl，保留现有 nginx 配置不变"
+    else
+      NGINX_BAK="${NGINX_SITE}.quote-bak.$$"
+      cp -a "$NGINX_SITE" "$NGINX_BAK"
+    fi
+  fi
+  if [ "$SKIP_NGINX_OVERWRITE" != "1" ]; then
   cat > "$NGINX_SITE" <<EOF
 # 物流报价网站 —— $DOMAIN
 server {
@@ -432,6 +449,7 @@ EOF
     mkdir -p /etc/nginx/sites-enabled
     ln -sf "$NGINX_SITE" "$NGINX_ENABLED"
   fi
+  fi
   nginx -t
   # nginx 可能是"装了但没启动"(云镜像 / 容器里很常见), 而 reload 对一个
   # 停止的服务是无效的 —— 结果配置写好了, 站点却打不开。
@@ -475,8 +493,14 @@ if [ "$HAVE_NGINX" = "1" ] && [ "$SKIP_SSL" != "skip-ssl" ]; then
   fi
   if certbot "${CERTBOT_ARGS[@]}"; then
     SSL_OK=1
+    [ -n "${NGINX_BAK:-}" ] && rm -f -- "$NGINX_BAK"
     echo "    HTTPS 证书已申请并配置自动跳转"
   else
+    if [ -n "${NGINX_BAK:-}" ] && [ -f "$NGINX_BAK" ]; then
+      mv -f -- "$NGINX_BAK" "$NGINX_SITE"
+      nginx -t && systemctl reload nginx || true
+      echo "!! certbot 失败，已回滚保留原 HTTPS nginx 配置。" >&2
+    fi
     echo "!! HTTPS 申请失败。请确认 $DOMAIN 已解析到本机，80/443 已放行。"
     echo "   修复后可重跑: certbot --nginx -d $DOMAIN --redirect"
   fi

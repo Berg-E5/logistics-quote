@@ -65,9 +65,9 @@ def find_quote_table(arg=None):
                 continue
             if any(h in f for h in EXCLUDE):
                 continue
-            p = os.path.join(d, f)
-            if p.lower().startswith("~$"):
+            if f.lower().startswith("~$"):
                 continue
+            p = os.path.join(d, f)
             cands.append(p)
     if not cands:
         sys.exit("没找到报价表。\n"
@@ -206,10 +206,11 @@ def main():
     js = os.path.join(HERE, "data_v2.js")
     if not os.path.exists(js):
         sys.exit("没生成 data_v2.js")
-    shutil.copy(js, os.path.join(HERE, "data_v2.json"))
-    # 顺便转成可读的 json
+    # 顺便转成可读的纯 JSON (而非直接复制带 window.DATA= 前缀的 JS)
     data = read_data_js(js)
     if data:
+        with open(os.path.join(HERE, "data_v2.json"), "w", encoding="utf-8") as jf:
+            json.dump(data, jf, ensure_ascii=False, indent=2)
         meta = data.get("meta", {})
         log(f"  {meta.get('channels')} 个渠道 · {meta.get('groups')} 组报价 · "
             f"{meta.get('tiers')} 条费率档")

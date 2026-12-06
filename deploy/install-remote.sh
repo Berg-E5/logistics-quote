@@ -71,30 +71,37 @@ else
   PKG="$WORK/quote-install-latest.tar.gz"
   echo "    从发布服务器拉: $RELEASE_HOST"
   scp "${SSH_OPTS[@]}" -q "$RELEASE_HOST:$RELEASE_DIR/quote-install-latest.tar.gz" "$PKG"
+  if [ "${QUOTE_SKIP_VERIFY:-0}" != "1" ]; then
+    command -v sha256sum >/dev/null 2>&1 || { echo "!! 缺少 sha256sum，拒绝在未校验下继续" >&2; exit 1; }
+    scp "${SSH_OPTS[@]}" -q "$RELEASE_HOST:$RELEASE_DIR/SHA256SUMS" "$WORK/SHA256SUMS"
+    (cd "$WORK" && sha256sum -c SHA256SUMS --ignore-missing | grep -q ': OK') || {
+      echo "!! 发布包 SHA256 校验失败，已中止安装" >&2
+      exit 1
+    }
+    echo "    SHA256 校验通过"
+  fi
   echo "    拉好了 ($(du -h "$PKG" | cut -f1))"
 fi
 
-# ---------- 2. 传过去 ----------
+# ---------- 2. 传过去 (使用 mktemp 避免固定 /tmp 路径竞争) ----------
 echo
-echo "[2/4] 传到 $TARGET"
-scp "${SSH_OPTS[@]}" -q "$PKG" "$TARGET:/tmp/quote-install-latest.tar.gz"
+echo "[2/3] 传到 $TARGET"
+REMOTE_TMP="$(ssh "${SSH_OPTS[@]}" "$TARGET" "mktemp /tmp/quote-install-pkg.XXXXXX.tar.gz")"
+cleanup_remote() { ssh "${SSH_OPTS[@]}" "$TARGET" "rm -f -- '$REMOTE_TMP'" 2>/dev/null || true; }
+trap 'cleanup; cleanup_remote' EXIT
+scp "${SSH_OPTS[@]}" -q "$PKG" "$TARGET:$REMOTE_TMP"
 echo "    传好了"
 
-# ---------- 3. 远程安装 ----------
 echo
-echo "[3/4] 在 $TARGET 上安装"
-ssh "${SSH_OPTS[@]}" "$TARGET" bash -s -- "$DOMAIN" "$DIR" "$SKIP_SSL" <<'REMOTE_EOF'
+echo "[3/3] 在 $TARGET 上安装"
+ssh "${SSH_OPTS[@]}" "$TARGET" bash -s -- "$REMOTE_TMP" "$DOMAIN" "$DIR" "$SKIP_SSL" <<'REMOTE_EOF'
 set -euo pipefail
+rm -rf /opt/quote
 mkdir -p /opt/quote
-tar xzf /tmp/quote-install-latest.tar.gz -C /opt/quote
+tar xzf "$1" -C /opt/quote
 cd /opt/quote
-bash deploy/install.sh "$1" "$2" "$3"
+bash deploy/install.sh "$2" "$3" "$4"
 REMOTE_EOF
-
-# ---------- 4. 清理 ----------
-echo
-echo "[4/4] 清理临时文件"
-ssh "${SSH_OPTS[@]}" "$TARGET" "rm -f /tmp/quote-install-latest.tar.gz" || true
 
 echo
 echo "=========================================================="

@@ -217,6 +217,7 @@ function refreshFx(reason) {
   const child = spawn(py, [FX_SCRIPT], {
     cwd: path.dirname(FX_SCRIPT),
     env: Object.assign({}, process.env, { QUOTE_DATA_DIR: db.DATA_DIR }),
+    detached: process.platform !== 'win32',
     windowsHide: true,
   });
   let out = '';
@@ -310,7 +311,14 @@ function writeOfflineSnapshotForScope(scope) {
 function killImportTree(child) {
   if (!child || !child.pid) return;
   if (process.platform === 'win32') {
-    spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
+    try {
+      const killer = spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], {
+        stdio: 'ignore', windowsHide: true,
+      });
+      killer.on('error', () => { try { child.kill('SIGKILL'); } catch (e2) { /* ignore */ } });
+    } catch (e) {
+      try { child.kill('SIGKILL'); } catch (e2) { /* ignore */ }
+    }
     return;
   }
   try { process.kill(-child.pid, 'SIGKILL'); }
@@ -326,12 +334,14 @@ function trimJobLog(job, maxLen) {
 function startImport(scope, filename, fileBuffer, options) {
   const importJob = getJob(scope);
   const actor = (options && options.actor) || scope;
+  const preReserved = !!(options && options.slotReserved);
   if (importJob.state === 'running') {
+    if (preReserved) activeImportCount = Math.max(0, activeImportCount - 1);
     const e = new Error('已经有一个导入任务在跑了, 等它结束');
     e.status = 409;
     throw e;
   }
-  if (activeImportCount >= MAX_CONCURRENT_IMPORTS) {
+  if (!preReserved && activeImportCount >= MAX_CONCURRENT_IMPORTS) {
     const e = new Error(`当前已有 ${MAX_CONCURRENT_IMPORTS} 个导入任务在跑, 请稍后再试`);
     e.status = 429;
     throw e;
@@ -344,7 +354,7 @@ function startImport(scope, filename, fileBuffer, options) {
   ));
   const jobScripts = path.join(workDir, 'scripts');
   const inputPath = path.join(workDir, filename);
-  let slotHeld = false;
+  let slotHeld = preReserved;
   let cleaned = false;
   const releaseSlot = () => {
     if (!slotHeld) return;
@@ -369,8 +379,11 @@ function startImport(scope, filename, fileBuffer, options) {
     throw e;
   }
 
-  activeImportCount++;
-  slotHeld = true;
+  if (!slotHeld) {
+    activeImportCount++;
+    slotHeld = true;
+  }
+  const startRev = db.loadMeta(scope).rev || 0;
   importJob.state = 'running';
   importJob.log = [];
   importJob.result = null;
@@ -510,7 +523,11 @@ function startImport(scope, filename, fileBuffer, options) {
     }
     try {
       const raw = fs.readFileSync(outJson, 'utf8');
-      const data = db.ensureIds(db.normalizeData(JSON.parse(raw)));
+      const parsed = JSON.parse(raw);
+      if (parsed && Array.isArray(parsed.tiers) && parsed.tiers.length > MAX_IMPORT_TIERS) {
+        throw new Error(`费率档过多 (${parsed.tiers.length} 条)，最多允许 ${MAX_IMPORT_TIERS} 条`);
+      }
+      const data = db.ensureIds(db.normalizeData(parsed));
       const curBefore = db.load(scope);
       // 差异对比套用当前锁定表，避免把「已锁定不会被覆盖」的档位误报成已变价
       const effectiveNew = db.previewLocks(scope, data);
@@ -532,6 +549,9 @@ function startImport(scope, filename, fileBuffer, options) {
         importJob.log.push(`预览完成 · ${data.tiers.length} 条费率，确认后才会发布`);
         trimJobLog(importJob, 60);
         return;
+      }
+      if ((curBefore.rev || 0) !== startRev) {
+        throw new Error(`价格表在导入期间已更新至 v${curBefore.rev}，已中止写入以防覆盖并发改动，请重新导入`);
       }
       const r = db.saveAll(scope, data, '网页整表导入', actor);
       importJob.state = 'done';
@@ -583,21 +603,21 @@ function diffData(oldData, newData) {
   }
   for (const [k, t] of oldM) if (!newM.has(k)) removed.push(t);
 
-  // 按渠道汇总
-  const bySheet = {};
+  // 按渠道汇总 (使用无原型对象，防止 sheet 名为 "__proto__"/"constructor" 导致原型污染)
+  const bySheet = Object.create(null);
   for (const c of changed) {
-    const s = c.tier.sheet;
-    bySheet[s] = bySheet[s] || { changed: 0, added: 0, removed: 0 };
+    const s = String(c.tier.sheet || '');
+    if (!bySheet[s]) bySheet[s] = { changed: 0, added: 0, removed: 0 };
     bySheet[s].changed++;
   }
   for (const a of added) {
-    const s = a.sheet;
-    bySheet[s] = bySheet[s] || { changed: 0, added: 0, removed: 0 };
+    const s = String(a.sheet || '');
+    if (!bySheet[s]) bySheet[s] = { changed: 0, added: 0, removed: 0 };
     bySheet[s].added++;
   }
   for (const r of removed) {
-    const s = r.sheet;
-    bySheet[s] = bySheet[s] || { changed: 0, added: 0, removed: 0 };
+    const s = String(r.sheet || '');
+    if (!bySheet[s]) bySheet[s] = { changed: 0, added: 0, removed: 0 };
     bySheet[s].removed++;
   }
 
@@ -650,35 +670,59 @@ function sendErr(res, code, msg) {
 function readBody(req, limit) {
   return new Promise((resolve, reject) => {
     let size = 0;
-    let rejected = false;
+    let settled = false;
     const chunks = [];
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      chunks.length = 0;
+      reject(err);
+    };
     req.on('data', c => {
-      if (rejected) return;
+      if (settled) return;
       size += c.length;
       if (size > (limit || 20 * 1024 * 1024)) {
-        rejected = true;
         req.pause();
         const e = new Error('请求体太大');
         e.status = 413;
-        reject(e);
+        fail(e);
         return;
       }
       chunks.push(c);
     });
-    req.on('end', () => { if (!rejected) resolve(Buffer.concat(chunks).toString('utf8')); });
-    req.on('error', reject);
+    req.on('end', () => {
+      if (settled) return;
+      settled = true;
+      resolve(Buffer.concat(chunks).toString('utf8'));
+    });
+    req.on('close', () => {
+      if (!settled && !req.complete) {
+        const e = new Error('客户端提前断开连接');
+        e.status = 400;
+        fail(e);
+      }
+    });
+    req.on('error', fail);
   });
 }
 
 async function readJsonBody(req, limit) {
   const raw = await readBody(req, limit);
+  if (!raw) return {};
+  let parsed;
   try {
-    return raw ? JSON.parse(raw) : {};
+    parsed = JSON.parse(raw);
   } catch (e) {
     const err = new Error('请求格式不对');
     err.status = 400;
     throw err;
   }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    const err = new Error('请求体必须是 JSON 对象');
+    err.status = 400;
+    throw err;
+  }
+  return parsed;
 }
 
 function tokenFrom(req) {
@@ -769,15 +813,48 @@ function isCrossOriginMutation(req) {
   const origin = String(req.headers.origin || '').trim();
   if (!origin) return false;
   try {
-    return new URL(origin).host !== String(req.headers.host || '');
+    const parsedOrigin = new URL(origin);
+    if (parsedOrigin.host !== String(req.headers.host || '')) return true;
+    const expectedProto = requestIsHttps(req) ? 'https:' : 'http:';
+    return parsedOrigin.protocol !== expectedProto;
   } catch (e) {
     return true;
   }
 }
 
+function cookieSecureFlag(req) {
+  if (process.env.COOKIE_SECURE === '1') return true;
+  if (process.env.COOKIE_SECURE === '0') return false;
+  return requestIsHttps(req);
+}
+
 function setSessionCookie(req, res, username) {
   const sess = users.makeSession(username);
-  res.setHeader('Set-Cookie', users.cookieHeader(sess, 12 * 3600, requestIsHttps(req)));
+  res.setHeader('Set-Cookie', users.cookieHeader(sess, 12 * 3600, cookieSecureFlag(req)));
+}
+
+// 并发 scrypt 保护：防止大量并发登录/改密打满 libuv 线程池或绕过限流窗口
+let inflightScrypt = 0;
+const inflightScryptByIp = new Map();
+const MAX_INFLIGHT_SCRYPT = 8;
+const MAX_INFLIGHT_SCRYPT_PER_IP = 2;
+
+function acquireScryptSlot(ip) {
+  const curIp = inflightScryptByIp.get(ip) || 0;
+  if (inflightScrypt >= MAX_INFLIGHT_SCRYPT || curIp >= MAX_INFLIGHT_SCRYPT_PER_IP) {
+    return null;
+  }
+  inflightScrypt++;
+  inflightScryptByIp.set(ip, curIp + 1);
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    inflightScrypt = Math.max(0, inflightScrypt - 1);
+    const left = (inflightScryptByIp.get(ip) || 1) - 1;
+    if (left <= 0) inflightScryptByIp.delete(ip);
+    else inflightScryptByIp.set(ip, left);
+  };
 }
 
 /** 当前身份 (会话 cookie 或管理令牌) */
@@ -786,10 +863,23 @@ function currentIdentity(req) {
   if (byCookie && users.findUser(byCookie)) {
     return { user: byCookie, via: 'session' };
   }
-  if (db.checkToken(tokenFrom(req))) {
-    // 管理令牌始终代表总管理员，普通租户管理员不能使用站级令牌。
-    const admin = users.findSystemAdmin();
-    return { user: admin ? admin.username : db.DEFAULT_SCOPE, via: 'token' };
+  const tok = tokenFrom(req);
+  if (tok) {
+    const ip = clientIp(req);
+    if (!users.checkTokenRate(ip)) return null;
+    if (db.checkToken(tok)) {
+      const admin = users.findSystemAdmin();
+      if (admin && users.isAccountDisabled(admin)) return null;
+      users.clearTokenFail(ip);
+      return { user: admin ? admin.username : db.DEFAULT_SCOPE, via: 'token' };
+    }
+    const lockedNow = users.noteTokenFail(ip);
+    users.appendAudit({
+      actor: 'token',
+      action: lockedNow ? 'token.locked' : 'token.invalid',
+      target: 'admin.token',
+      ip, userAgent: userAgent(req),
+    });
   }
   return null;
 }
@@ -879,16 +969,18 @@ const server = http.createServer(async (req, res) => {
   try {
     let parsed;
     try {
-      parsed = new URL(req.url, 'http://localhost');
+      // 防止 //foo 被 WHATWG URL 解析成协议相对地址 (hostname=foo, pathname=/)
+      const safeReqUrl = String(req.url || '/').replace(/^\/+/, '/');
+      parsed = new URL(safeReqUrl, 'http://localhost');
       pathname = decodeURIComponent(parsed.pathname);
     } catch (urlErr) {
       const err = new Error('请求路径格式不正确');
       err.status = 400;
       throw err;
     }
-    applySecurityHeaders(req, res, pathname);
-    const q = Object.fromEntries(parsed.searchParams.entries());
     const normalizedPath = path.posix.normalize(pathname.replace(/\\/g, '/'));
+    applySecurityHeaders(req, res, normalizedPath);
+    const q = Object.fromEntries(parsed.searchParams.entries());
     if (isCrossOriginMutation(req)) {
       return sendErr(res, 403, '拒绝跨站写入请求');
     }
@@ -906,8 +998,8 @@ const server = http.createServer(async (req, res) => {
       '/api/login', '/api/logout', '/api/me', '/api/password',
       '/api/register', '/api/version', '/api/fx',
     ]);
-    if (viewerRecord && viewerRecord.mustChangePassword
-        && pathname.startsWith('/api/') && !passwordChangeAllowed.has(pathname)) {
+    if (identity && identity.via !== 'token' && viewerRecord && viewerRecord.mustChangePassword
+        && normalizedPath.startsWith('/api/') && !passwordChangeAllowed.has(normalizedPath)) {
       return sendJson(res, 403, {
         error: '首次登录或管理员重置密码后，请先修改密码',
         code: 'PASSWORD_CHANGE_REQUIRED',
@@ -956,18 +1048,32 @@ const server = http.createServer(async (req, res) => {
       if (!users.checkRate(ip)) {
         return sendErr(res, 429, '登录失败次数过多, 请 5 分钟后再试, 或联系管理员在后台解封');
       }
-      let body;
-      try { body = JSON.parse((await readBody(req, 8192)) || '{}'); }
-      catch (e) { return sendErr(res, 400, '请求格式不对'); }
+      const body = await readJsonBody(req, 8192);
       const rawUser = String(body.username || '').trim();
       if (!users.checkAccountRate(rawUser)) {
         return sendErr(res, 429, '该账号登录失败次数过多, 请 5 分钟后再试');
       }
+      const releaseScrypt = acquireScryptSlot(ip);
+      if (!releaseScrypt) {
+        return sendErr(res, 429, '登录请求过于频繁，请稍后再试');
+      }
+      let ok = false;
       const u = users.findUser(rawUser);
-      // 无论用户名是否存在都执行同等成本 scrypt，消除通过耗时枚举用户名的问题。
-      const ok = u
-        ? await users.verifyPasswordAsync(body.password || '', u)
-        : await users.verifyDummyPasswordAsync(body.password || '');
+      const beforeHash = u ? u.hash : null;
+      const beforeSv = u ? Number(u.sessionVersion || 0) : null;
+      const rawPassword = typeof body.password === 'string' ? body.password : null;
+      try {
+        // 无论用户名是否存在都走完全对称的路径：格式不合法统一直接拒绝，合法则跑同等成本 scrypt。
+        if (rawPassword === null || rawPassword.length > 256) {
+          ok = false;
+        } else {
+          ok = u
+            ? await users.verifyPasswordAsync(rawPassword, u)
+            : await users.verifyDummyPasswordAsync(rawPassword);
+        }
+      } finally {
+        releaseScrypt();
+      }
       if (!ok) {
         const lockedNow = users.noteFail(ip);
         users.noteAccountFail(rawUser);
@@ -982,29 +1088,34 @@ const server = http.createServer(async (req, res) => {
         }
         return sendErr(res, 401, '用户名或密码不对');
       }
-      if (users.isAccountDisabled(u)) {
+      // await 结束后重新读取最新账号记录，防止密码校验窗口内账号被停用/重置/删除 (TOCTOU)。
+      const fresh = users.findUser(u.username);
+      if (!fresh || fresh.hash !== beforeHash || Number(fresh.sessionVersion || 0) !== beforeSv) {
+        return sendErr(res, 401, '账号状态已变更，请重新登录');
+      }
+      if (users.isAccountDisabled(fresh)) {
         users.appendAudit({
-          actor: u.username, action: 'login.denied', target: u.username,
+          actor: fresh.username, action: 'login.denied', target: fresh.username,
           ip, userAgent: userAgent(req),
-          details: { reason: u.disabled ? 'disabled' : 'owner_disabled' },
+          details: { reason: fresh.disabled ? 'disabled' : 'owner_disabled' },
         });
-        return sendErr(res, 403, u.disabled ? '账号已停用，请联系所属管理员' : '所属工作区已停用，请联系管理员');
+        return sendErr(res, 403, fresh.disabled ? '账号已停用，请联系所属管理员' : '所属工作区已停用，请联系管理员');
       }
       users.clearFail(ip);
-      users.clearAccountFail(u.username);
-      users.recordLogin(u.username, { ip, userAgent: userAgent(req) });
-      setSessionCookie(req, res, u.username);
+      users.clearAccountFail(fresh.username);
+      users.recordLogin(fresh.username, { ip, userAgent: userAgent(req) });
+      setSessionCookie(req, res, fresh.username);
       return sendJson(res, 200, {
-        ok: true, user: u.username, role: u.role, system: !!u.system,
-        ownerAdmin: u.role === 'user' ? u.ownerAdmin : null,
-        mustChangePassword: u.mustChangePassword === true,
+        ok: true, user: fresh.username, role: fresh.role, system: !!fresh.system,
+        ownerAdmin: fresh.role === 'user' ? fresh.ownerAdmin : null,
+        mustChangePassword: fresh.mustChangePassword === true,
       });
     }
 
     if (pathname === '/api/logout' && req.method === 'POST') {
       // 无状态 Cookie 只能通过版本号撤销；这里采用“退出即注销该账号所有会话”的安全口径。
       if (identity && identity.via === 'session') users.revokeSessions(identity.user);
-      res.setHeader('Set-Cookie', users.cookieHeader('', 0, requestIsHttps(req)));
+      res.setHeader('Set-Cookie', users.cookieHeader('', 0, cookieSecureFlag(req)));
       return sendJson(res, 200, { ok: true });
     }
 
@@ -1029,20 +1140,38 @@ const server = http.createServer(async (req, res) => {
       if (!ident) return sendErr(res, 401, '请先登录');
       if (ident.via === 'token') return sendErr(res, 400, '令牌不能改密码, 请用用户名登录');
       const u = ident.user;
+      const ip = clientIp(req);
       if (!users.checkAccountRate(u)) {
         return sendErr(res, 429, '密码验证失败次数过多, 请 5 分钟后再试');
       }
-      let body;
-      try { body = JSON.parse((await readBody(req, 8192)) || '{}'); }
-      catch (e) { return sendErr(res, 400, '请求格式不对'); }
+      const body = await readJsonBody(req, 8192);
+      const releaseScrypt = acquireScryptSlot(ip);
+      if (!releaseScrypt) {
+        return sendErr(res, 429, '请求过于频繁，请稍后再试');
+      }
       const me = users.findUser(u);
-      if (!await users.verifyPasswordAsync(body.oldPassword || '', me)) {
+      const beforeHash = me ? me.hash : null;
+      const beforeSv = me ? Number(me.sessionVersion || 0) : null;
+      let ok = false;
+      try {
+        ok = typeof body.oldPassword === 'string' && body.oldPassword.length <= 256
+          && await users.verifyPasswordAsync(body.oldPassword, me);
+      } finally {
+        releaseScrypt();
+      }
+      if (!ok) {
         users.noteAccountFail(u);
         users.appendAudit({
           actor: u, action: 'account.password.change.failed', target: u,
-          ip: clientIp(req), userAgent: userAgent(req),
+          ip, userAgent: userAgent(req),
         });
         return sendErr(res, 401, '原密码不对');
+      }
+      // 重新读取最新账号记录，防止改密校验窗口内账号被停用或被管理员重置 (TOCTOU)
+      const fresh = users.findUser(u);
+      if (!fresh || users.isAccountDisabled(fresh)
+          || fresh.hash !== beforeHash || Number(fresh.sessionVersion || 0) !== beforeSv) {
+        return sendErr(res, 401, '账号状态已变更，请重新登录');
       }
       try {
         users.setPassword(u, body.newPassword || '');
@@ -1050,7 +1179,7 @@ const server = http.createServer(async (req, res) => {
       users.clearAccountFail(u);
       users.appendAudit({
         actor: u, action: 'account.password.change', target: u,
-        ip: clientIp(req), userAgent: userAgent(req),
+        ip, userAgent: userAgent(req),
       });
       // 其他设备上的旧会话已因 sessionVersion 变化失效；当前设备换发新会话。
       setSessionCookie(req, res, u);
@@ -1070,9 +1199,7 @@ const server = http.createServer(async (req, res) => {
       if (!users.checkRegRate(ip)) {
         return sendErr(res, 429, '这个 IP 注册太频繁了, 一小时后再试');
       }
-      let body;
-      try { body = JSON.parse((await readBody(req, 8192)) || '{}'); }
-      catch (e) { return sendErr(res, 400, '请求格式不对'); }
+      const body = await readJsonBody(req, 8192);
       try {
         const u = users.registerUser(body.username, body.password, body.confirm, regOwner);
         users.noteRegistration(ip);
@@ -1249,33 +1376,51 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (pathname === '/api/import' && req.method === 'POST') {
-      const raw = await readBody(req, 60 * 1024 * 1024);
-      let payload;
-      try { payload = JSON.parse(raw); } catch (e) { return sendErr(res, 400, 'JSON 解析失败: ' + e.message); }
-      const data = payload.data || payload;
+      const payload = await readJsonBody(req, 60 * 1024 * 1024);
+      const data = (payload.data && typeof payload.data === 'object' && !Array.isArray(payload.data))
+        ? payload.data : payload;
       if (!data || !Array.isArray(data.tiers)) return sendErr(res, 400, '缺少 tiers');
       if (data.tiers.length > MAX_IMPORT_TIERS) {
         return sendErr(res, 413, `费率档过多，最多 ${MAX_IMPORT_TIERS} 条`);
       }
-      db.ensureIds(data);
-      const r = db.saveAll(scope, data, payload.note || '整表导入', actor);
+      let r;
+      try {
+        r = db.saveAll(scope, data, payload.note || '整表导入', actor);
+      } catch (e) {
+        return sendErr(res, 400, e.message);
+      }
+      writeOfflineSnapshotForScope(scope);
       console.log(`[import] rev=${r.rev} tiers=${data.tiers.length}` +
                   ` lockedPreserved=${r.lockedPreserved || 0}` +
                   ` locksMissing=${r.locksMissing || 0}`);
       return sendJson(res, 200, { ok: true, ...r });
     }
 
-    // ---- 整表导入: 上传报价表 ----
+    // ---- 整表导入: 上传报价表 (先抢占并发槽再读 60MB 请求体，避免多并发 OOM) ----
     if (pathname === '/api/import-file' && req.method === 'POST') {
-      const importBodyLimit = Math.max(
-        60 * 1024 * 1024,
-        Math.ceil(MAX_IMPORT_BYTES * 4 / 3) + 2 * 1024 * 1024
-      );
-      const body = await readJsonBody(req, importBodyLimit);
-      if (!body.data) return sendErr(res, 400, '没收到文件内容');
-      const name = String(body.filename || 'quote.xlsx').replace(/[^\w.\-一-龥]/g, '_');
-      if (!/\.xlsx$/i.test(name)) return sendErr(res, 400, '只支持 .xlsx 文件');
+      const existingJob = getJob(scope);
+      if (existingJob.state === 'running') {
+        return sendErr(res, 409, '已经有一个导入任务在跑了, 等它结束');
+      }
+      if (activeImportCount >= MAX_CONCURRENT_IMPORTS) {
+        return sendErr(res, 429, `当前已有 ${MAX_CONCURRENT_IMPORTS} 个导入任务在跑, 请稍后再试`);
+      }
+      activeImportCount++;
+      let slotHeld = true;
+      const releasePreSlot = () => {
+        if (!slotHeld) return;
+        slotHeld = false;
+        activeImportCount = Math.max(0, activeImportCount - 1);
+      };
       try {
+        const importBodyLimit = Math.max(
+          60 * 1024 * 1024,
+          Math.ceil(MAX_IMPORT_BYTES * 4 / 3) + 2 * 1024 * 1024
+        );
+        const body = await readJsonBody(req, importBodyLimit);
+        if (!body.data || typeof body.data !== 'string') return sendErr(res, 400, '没收到文件内容');
+        const name = String(body.filename || 'quote.xlsx').replace(/[^\w.\-一-龥]/g, '_');
+        if (!/\.xlsx$/i.test(name)) return sendErr(res, 400, '只支持 .xlsx 文件');
         const fileBuffer = Buffer.from(body.data, 'base64');
         // xlsx 本质是 zip, 先检查魔数, 避免任意二进制进入解析管道。
         if (fileBuffer.length < 4 || fileBuffer[0] !== 0x50 || fileBuffer[1] !== 0x4b) {
@@ -1285,10 +1430,17 @@ const server = http.createServer(async (req, res) => {
           return sendErr(res, 413, `文件太大，最大 ${Math.round(MAX_IMPORT_BYTES / 1024 / 1024)} MB`);
         }
         inspectXlsxZip(fileBuffer);
-        startImport(scope, name, fileBuffer, { previewOnly: body.preview === true, actor });
+        slotHeld = false;
+        startImport(scope, name, fileBuffer, {
+          previewOnly: body.preview === true, actor, slotReserved: true,
+        });
         return sendJson(res, 200, { ok: true, started: true, preview: body.preview === true });
       } catch (e) {
+        releasePreSlot();
+        if (e.status === 413) throw e;
         return sendErr(res, e.status || 500, e.message);
+      } finally {
+        releasePreSlot();
       }
     }
 
@@ -1397,11 +1549,8 @@ const server = http.createServer(async (req, res) => {
       const limit = Math.min(Math.max(Number(q.limit || 100) || 100, 1), 1000);
       const offset = Math.max(Number(q.offset || 0) || 0, 0);
       const filter = { kind: q.kind || '', q: q.q || '', since: q.since || '' };
-      return sendJson(res, 200, {
-        changes: db.readChanges(scope, limit, offset, filter),
-        total: db.countChanges(scope, filter),
-        offset, limit,
-      });
+      const { changes, total } = db.queryChanges(scope, limit, offset, filter);
+      return sendJson(res, 200, { changes, total, offset, limit });
     }
 
     // ---------- 用户管理 (租户隔离) ----------
@@ -1434,9 +1583,7 @@ const server = http.createServer(async (req, res) => {
 
     if (pathname === '/api/users' && req.method === 'POST') {
       if (!isAdmin(req)) return sendErr(res, 403, '只有管理员能新增用户');
-      let body;
-      try { body = JSON.parse((await readBody(req, 8192)) || '{}'); }
-      catch (e) { return sendErr(res, 400, '请求格式不对'); }
+      const body = await readJsonBody(req, 8192);
       const role = body.role === 'admin' ? 'admin' : 'user';
       if (role === 'admin' && !viewerRecord.system) {
         return sendErr(res, 403, '只有总管理员能新增管理员');
@@ -1484,10 +1631,12 @@ const server = http.createServer(async (req, res) => {
       }
       try {
         const u = users.deleteUser(name);
-        // 连同这个人的数据一起清掉
-        const dir = db.scopeDir(u.username);
-        try { fs.rmSync(dir, { recursive: true, force: true }); }
-        catch (e) { console.error('[users] 删数据目录失败:', e.message); }
+        // 连同这个人的数据一起清掉 (二次校验用户名合法，严防路径穿越误删 DATA_DIR)
+        if (users.isValidUsername(u.username)) {
+          const dir = db.scopeDir(u.username);
+          try { fs.rmSync(dir, { recursive: true, force: true }); }
+          catch (e) { console.error('[users] 删数据目录失败:', e.message); }
+        }
         users.appendAudit({
           actor: viewerRecord.username, action: 'account.delete',
           target: u.username, ip: clientIp(req), userAgent: userAgent(req),
@@ -1597,7 +1746,25 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (pathname === '/api/token-check' && req.method === 'GET') {
-      return sendJson(res, 200, { ok: db.checkToken(tokenFrom(req)) });
+      if (!isSystemAdmin(req)) return sendErr(res, 403, '只有总管理员能校验管理令牌');
+      const tok = tokenFrom(req);
+      const ip = clientIp(req);
+      if (tok && !users.checkTokenRate(ip)) {
+        return sendErr(res, 429, '令牌验证失败次数过多，请稍后再试');
+      }
+      const ok = !!(tok && db.checkToken(tok));
+      if (tok && !ok) users.noteTokenFail(ip);
+      return sendJson(res, 200, { ok });
+    }
+
+    if (normalizedPath.startsWith('/api/')) {
+      return sendErr(res, 404, '接口不存在或请求方法不支持');
+    }
+
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      res.writeHead(405, { 'Content-Type': 'text/plain; charset=utf-8', Allow: 'GET, HEAD' });
+      res.end('405 Method Not Allowed');
+      return;
     }
 
     // ---------- 静态 ----------
@@ -1625,24 +1792,25 @@ const server = http.createServer(async (req, res) => {
     // 仪表条 / 渠道分布条的样式, 后台三个页面共用一份
     if (pathname === '/dash.css') { return serveStatic(res, path.join(__dirname, 'dash.css')); }
     // data_v2.js 里是全量价格。按规范化路径拦截 (防止 //data_v2.js 或 /%2fdata_v2.js 绕过):
-    // 登录且无强制改密要求时返回该租户的 loadView 数据，未登录或本租户尚无数据时一律返回空壳，绝不穿透到静态目录！
+    // 附带 Cross-Origin-Resource-Policy: same-origin + Sec-Fetch-Site 校验，防御同站子域 XSSI；
+    // 登录且无强制改密要求时返回该租户的 loadView 数据，未登录或本租户尚无数据时一律返回空壳。
     if (normalizedPath === '/data_v2.js' || normalizedPath === '/data_v2.js/') {
       const stub = 'window.DATA = null;\n';
-      if (!viewer || (viewerRecord && viewerRecord.mustChangePassword)) {
-        res.writeHead(200, {
-          'Content-Type': MIME['.js'],
-          'Content-Length': Buffer.byteLength(stub),
-          'Cache-Control': 'no-store',
-        });
+      const fetchSite = String(req.headers['sec-fetch-site'] || '').trim().toLowerCase();
+      const crossOriginScript = fetchSite && fetchSite !== 'same-origin' && fetchSite !== 'none';
+      const commonHeaders = {
+        'Content-Type': MIME['.js'],
+        'Cache-Control': 'no-store',
+        'Cross-Origin-Resource-Policy': 'same-origin',
+        'Vary': 'Cookie, Sec-Fetch-Site',
+      };
+      if (!viewer || crossOriginScript || (viewerRecord && viewerRecord.mustChangePassword)) {
+        res.writeHead(200, Object.assign({ 'Content-Length': Buffer.byteLength(stub) }, commonHeaders));
         return res.end(stub);
       }
       const cur = db.loadView(scope);
       const body = cur.data ? ('window.DATA = ' + JSON.stringify(cur.data) + ';\n') : stub;
-      res.writeHead(200, {
-        'Content-Type': MIME['.js'],
-        'Content-Length': Buffer.byteLength(body),
-        'Cache-Control': 'no-store',
-      });
+      res.writeHead(200, Object.assign({ 'Content-Length': Buffer.byteLength(body) }, commonHeaders));
       return res.end(body);
     }
     let p = normalizedPath === '/' ? '/index.html' : normalizedPath;

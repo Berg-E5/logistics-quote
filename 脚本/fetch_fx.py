@@ -88,11 +88,14 @@ def fetch_boc():
     """
     page = _get("https://www.boc.cn/sourcedb/whpj/index.html", ua=BROWSER_UA).decode("utf-8", "ignore")
 
-    # 只取牌价表那一段, 避免页面别处有干扰表格
+    # 只取牌价表那一段 (截断到 </table>), 避免页面别处表格干扰
     i = page.find('id="priceTable"')
     if i < 0:
         raise RuntimeError("中行页面里找不到 priceTable (页面结构可能改了)")
     body = page[i:]
+    end = body.find("</table>")
+    if end > 0:
+        body = body[:end]
 
     # 每行: 货币名称 | 现汇买入价 | 现钞买入价 | 现汇卖出价 | 现钞卖出价 | 中行折算价 | 发布日期
     col_idx = 3 if FX_MODE == "sell" else 1
@@ -233,10 +236,25 @@ def main():
         "rates": fx,
     }
     os.makedirs(os.path.dirname(OUT), exist_ok=True)
-    tmp = OUT + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(payload, f, ensure_ascii=False, indent=1)
-    os.replace(tmp, OUT)
+    tmp = f"{OUT}.{os.getpid()}.tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(payload, f, ensure_ascii=False, indent=1)
+        try:
+            os.chmod(tmp, 0o600)
+        except OSError:
+            pass
+        os.replace(tmp, OUT)
+        try:
+            os.chmod(OUT, 0o600)
+        except OSError:
+            pass
+    finally:
+        if os.path.exists(tmp):
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
     print("已写入", os.path.normpath(OUT))
     return 0
 

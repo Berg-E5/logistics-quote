@@ -43,7 +43,10 @@ const { createApp, ref, computed, onMounted } = Vue;
 createApp({
   components: { AppSidebar: A.AppSidebar, AppHeader: A.AppHeader, LoginGate: A.LoginGate, PasswordModal: A.PasswordModal },
   setup() {
-    const { logged, checking, me, mustChange, afterLogin, reset: resetAuth } = A.useAuth(async()=>load());
+    const { logged, checking, me, mustChange, afterLogin, reset: resetAuth } = A.useAuth(async () => {
+      if (me.value.role !== 'admin') { location.replace('/'); return; }
+      await load();
+    });
     const version = ref('');
     const users = ref([]);
     const query = ref('');
@@ -71,6 +74,7 @@ createApp({
     function time(iso) { return iso ? new Date(iso).toLocaleString('zh-CN') : '从未登录'; }
     async function load() {
       loadErr.value = '';
+      if (!me.value.system) { users.value = []; version.value = ''; return; }
       try {
         const [v, u] = await Promise.all([A.api('/api/version'), A.api('/api/users')]);
         version.value = `价格表 v${v.rev}`;
@@ -83,7 +87,7 @@ createApp({
   },
   template: `
   <div>
-    <AppSidebar :user="logged ? me.user : ''" :system="me.system" :workspace="me.dataScope" />
+    <AppSidebar :user="logged ? me.user : ''" :role="me.role" :system="me.system" :workspace="me.dataScope" />
     <AppHeader title="管理员与工作区" :version="version" :user="me.user" :role="me.role" :system="me.system" :workspace="me.dataScope" :workspace-meta="version" refresh :links="[]" @refresh="load" @logout="logout" @password="showPwd=true" />
     <main>
       <template v-if="checking"><div class="gate"><p class="muted">正在读取工作区…</p></div></template>

@@ -65,6 +65,7 @@ fi
 
 echo
 echo "==> [3/4] 解包到 /opt/quote"
+rm -rf /opt/quote
 mkdir -p /opt/quote
 tar xzf quote-install-latest.tar.gz -C /opt/quote
 echo "    解好了: $(ls /opt/quote | tr '\n' ' ')"

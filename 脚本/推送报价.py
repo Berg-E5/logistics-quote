@@ -76,17 +76,30 @@ def read_cfg():
 
 def run_pipeline():
     """跑一遍抽取流水线, 生成 脚本\\data_v2.js"""
-    steps = ["extract3.py", "extract_divider.py", "extract_surcharges.py",
-             "extract_div_rules.py", "extract_calc_rules.py",
-             "pack_data.py", "merge_data.py"]
-    for s in steps:
+    steps = [
+        ("extract3.py", True),
+        ("extract_divider.py", True),
+        ("extract_surcharges.py", True),
+        ("extract_div_rules.py", True),
+        ("extract_calc_rules.py", False),
+        ("pack_data.py", True),
+        ("merge_data.py", True),
+    ]
+    for s, required in steps:
         p = os.path.join(HERE, s)
         if not os.path.exists(p):
             print(f"  (跳过 {s})")
             continue
+        if s == "extract_calc_rules.py" and not os.path.exists(os.path.join(HERE, "原计算器.xlsx")) \
+                and not os.path.exists(os.path.join(HERE, "原表路径.txt")):
+            print("  (跳过 extract_calc_rules.py: 无原计算器文件)")
+            continue
         print(f"  → {s}")
         r = subprocess.run([sys.executable, p], cwd=HERE, capture_output=True, text=True)
         if r.returncode != 0:
+            if not required:
+                print(f"  (跳过可选步骤 {s}: 退出码 {r.returncode})")
+                continue
             print(r.stdout[-800:]); print(r.stderr[-800:])
             print(f"{s} 失败")
             sys.exit(1)
@@ -128,6 +141,11 @@ def main():
                 f.write("\n".join(lines[:2]) + "\n")
     if not url:
         sys.exit("没找到后台地址。请在 脚本\\后台地址.txt 写第一行, 或用 --url 指定。")
+    if url.lower().startswith("http://") and "--allow-http" not in sys.argv:
+        from urllib.parse import urlparse
+        host = (urlparse(url).hostname or "").lower()
+        if host not in ("127.0.0.1", "localhost", "::1"):
+            sys.exit("拒绝通过明文 http:// 向远程服务器发送管理员密码，请改为 https://（如确需调试可加 --allow-http）")
     if not user or not pw:
         sys.exit("没找到账号密码。请在 脚本\\后台地址.txt 写用户名或用 --user / --pass / QUOTE_ADMIN_PASSWORD 指定。")
 

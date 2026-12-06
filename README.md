@@ -13,7 +13,7 @@ Docker 镜像和一键安装脚本会用锁定哈希的独立 Python 环境自�
 
 ## 一条命令装起来
 
-在一台新服务器上运行。脚本会自动安装 Node 18+、nginx、Python 3、固定版本
+在一台新服务器上运行。脚本会自动安装 Node 22+、nginx、Python 3、固定版本
 `openpyxl 3.1.5` 和 certbot：
 
 ```bash
@@ -28,9 +28,12 @@ curl -fsSL https://raw.githubusercontent.com/Berg-E5/logistics-quote/main/deploy
 起好之后：
 
 - 前台报价：<https://你的域名/>
-- 后台改价：<https://你的域名/admin>
+- 工作区总览：<https://你的域名/admin/overview>
+- 价格表管理：<https://你的域名/admin>
+- 导入中心：<https://你的域名/admin/import>
+- 成员管理：<https://你的域名/admin/users>
 - 改动记录：<https://你的域名/admin/changes>
-- 用户管理：<https://你的域名/admin/users>
+- 总管理员专属：<https://你的域名/admin/workspaces>（工作区）、<https://你的域名/admin/security>（登录与安全）
 
 ## 其它方式
 
@@ -139,7 +142,7 @@ SHA-256。
 |---|---|
 | 后端 | Node.js（只用内置模块，`http`/`fs`/`crypto`/`path`/`os`/`child_process`） |
 | 前台 | 原生 JavaScript（单表单表格，离线要能双击 `file://` 打开） |
-| 后台三页 | Vue 3 global build（vendored 在 `public/`，不用构建步骤） |
+| 后台工作台（7 页） | Vue 3 global build（vendored 在 `public/`，不用构建步骤） |
 | 数据抽取 | Python 3 + openpyxl（读报价表 xlsx） |
 | 样式 | 原生 CSS，令牌单一来源在 `public/ui-common.css` |
 
@@ -150,10 +153,12 @@ SHA-256。
 ## 目录
 
 ```
-├── server/          后端: server.js / db.js / user.js / 三个后台页 / dash.css
+├── server/          后端: server.js / db.js / users.js / user.js / 7 个后台工作台页面 / dash.css
 ├── public/          前台页面 + 引擎 + 样式 + Vue global build
 ├── 脚本/            数据抽取管道 (Python) + 验证脚本 (Node)
-├── deploy/          install.sh / install-remote.sh / release.sh / Dockerfile 等
+├── deploy/          install.sh / install-remote.sh / release.sh / backup.sh 等
+├── desktop/         Windows Electron 客户端源码与打包配置
+├── Dockerfile       Docker 镜像构建文件（同级有 docker-compose.yml）
 ├── engine.js        计算引擎 (浏览器和 Node 共用一份)
 └── index.html       离线版 (双击即用)
 ```

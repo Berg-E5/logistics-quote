@@ -1,17 +1,29 @@
 'use strict';
 
 const {
-  app, BrowserWindow, Menu, clipboard, dialog, ipcMain, shell,
+  app, BrowserWindow, Menu, clipboard, dialog, ipcMain, screen, session, shell,
 } = require('electron');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { pathToFileURL } = require('node:url');
+const {
+  normalizeServerUrl,
+  verifyRemoteServer,
+  versionParts,
+  isPrereleaseVersion,
+  compareVersions,
+  isValidReleaseUrl,
+  safeReleaseUrl,
+  isBundledPage: checkBundledPage,
+  isAppUrl: checkAppUrl,
+  externalUrl: checkExternalUrl,
+  sanitizeWindowBounds,
+} = require('./helpers');
 
 const APP_NAME = '物流报价';
 const APP_ID = 'com.berg.logisticsquote';
 const DEFAULT_SERVER = 'https://quote.byberg.store';
 const RELEASES_API = 'https://api.github.com/repos/Berg-E5/logistics-quote/releases/latest';
-const RELEASES_PREFIX = 'https://github.com/Berg-E5/logistics-quote/releases/';
 const UPDATE_CHECK_MS = 6 * 60 * 60 * 1000;
 
 let mainWindow = null;
@@ -21,6 +33,10 @@ let logStream = null;
 let setupWindow = null;
 let setupResolver = null;
 let updateCheckPromise = null;
+let updateManualPending = false;
+let transitioningWindow = false;
+let retryingConnection = false;
+let loadingConnectionError = false;
 
 app.setName(process.env.QUOTE_DESKTOP_USER_DATA ? `${APP_NAME} Dev` : APP_NAME);
 if (process.platform === 'win32') {
@@ -68,9 +84,15 @@ function loadSettings() {
 
 function persistSettings(saved) {
   saved.version = 1;
-  const tmp = settingsPath() + '.tmp';
-  fs.writeFileSync(tmp, JSON.stringify(saved, null, 2), { encoding: 'utf8', mode: 0o600 });
-  fs.renameSync(tmp, settingsPath());
+  const target = settingsPath();
+  const tmp = `${target}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(saved, null, 2), { encoding: 'utf8', mode: 0o600 });
+    fs.renameSync(tmp, target);
+  } catch (e) {
+    try { fs.unlinkSync(tmp); } catch (e2) { /* ignore */ }
+    throw e;
+  }
 }
 
 function markRemoteConnection(serverUrl) {
@@ -81,77 +103,29 @@ function markRemoteConnection(serverUrl) {
   persistSettings(settings.saved);
 }
 
-function normalizeServerUrl(raw) {
-  let value = String(raw || '').trim();
-  if (!value) throw new Error('请填写中央服务器地址');
-  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(value)) value = 'https://' + value;
-  let parsed;
-  try { parsed = new URL(value); }
-  catch (e) { throw new Error('服务器地址格式不正确'); }
-  if (parsed.protocol !== 'https:') {
-    throw new Error('中央服务器必须使用 HTTPS 地址');
-  }
-  if (parsed.username || parsed.password) throw new Error('服务器地址不能包含账号密码');
-  if (parsed.search || parsed.hash) throw new Error('服务器地址不能包含查询参数或锚点');
-  if (parsed.pathname && parsed.pathname !== '/') {
-    throw new Error('客户端需要连接网站根地址，不要填写子目录');
-  }
-  return parsed.origin;
+function isBundledPage(rawUrl, filename) {
+  return checkBundledPage(rawUrl, __dirname, filename);
 }
 
-async function verifyRemoteServer(serverUrl) {
-  let res;
-  try {
-    res = await fetch(serverUrl + '/api/version', {
-      cache: 'no-store',
-      signal: AbortSignal.timeout(12000),
-    });
-  } catch (e) {
-    throw new Error(`无法连接中央服务器: ${e.message}`);
-  }
-  if (!res.ok) throw new Error(`中央服务器返回 HTTP ${res.status}`);
-  try {
-    if (res.url && new URL(res.url).protocol !== 'https:') {
-      throw new Error('中央服务器重定向到了非 HTTPS 地址，已拒绝连接');
-    }
-  } catch (e) {
-    if (e.message && e.message.includes('非 HTTPS')) throw e;
-    throw new Error('中央服务器响应地址无效');
-  }
-  let body;
-  try { body = await res.json(); }
-  catch (e) { throw new Error('填写的地址不是物流报价服务器'); }
-  if (!body || !Number.isFinite(Number(body.rev))) {
-    throw new Error('中央服务器版本信息不正确');
-  }
-  if (Number(body.apiVersion) < 3) {
-    throw new Error('中央服务器版本过旧，请先升级服务器版');
-  }
-  return body;
+function isAppUrl(url) {
+  return checkAppUrl(url, baseUrl);
 }
 
-function versionParts(value) {
-  const match = String(value || '').trim().match(/^v?(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$/i);
-  return match ? match.slice(1, 4).map(Number) : null;
+function isConnectionPage(url) {
+  return isBundledPage(url, 'connection.html');
 }
 
-function compareVersions(a, b) {
-  const av = versionParts(a);
-  const bv = versionParts(b);
-  if (!av || !bv) return 0;
-  for (let i = 0; i < 3; i++) {
-    if (av[i] !== bv[i]) return av[i] > bv[i] ? 1 : -1;
-  }
-  return 0;
+function externalUrl(url) {
+  return checkExternalUrl(url, baseUrl);
 }
 
-function safeReleaseUrl(value) {
-  const url = String(value || '');
-  return url.startsWith(RELEASES_PREFIX) ? url : RELEASES_PREFIX.slice(0, -1);
+function openExternalSafe(url) {
+  if (!externalUrl(url) && !isValidReleaseUrl(url)) return;
+  shell.openExternal(url).catch(err => writeLog(`openExternal failed: ${err.message}`));
 }
 
 function showMessageBox(options) {
-  return mainWindow
+  return mainWindow && !mainWindow.isDestroyed()
     ? dialog.showMessageBox(mainWindow, options)
     : dialog.showMessageBox(options);
 }
@@ -176,32 +150,37 @@ async function fetchLatestRelease() {
   if (!versionParts(version)) throw new Error('GitHub 返回的版本号格式不正确');
   const assets = Array.isArray(body.assets) ? body.assets : [];
   const setup = assets.find(a => a && /^LogisticsQuote-Setup-.+-x64\.exe$/i.test(String(a.name || '')));
+  const setupUrl = setup && isValidReleaseUrl(setup.browser_download_url)
+    ? safeReleaseUrl(setup.browser_download_url)
+    : null;
   return {
     version,
+    prerelease: body.prerelease === true || isPrereleaseVersion(version),
     htmlUrl: safeReleaseUrl(body.html_url),
-    setupUrl: setup && String(setup.browser_download_url || '').startsWith(RELEASES_PREFIX)
-      ? String(setup.browser_download_url)
-      : null,
+    setupUrl,
     checkedAt: new Date().toISOString(),
   };
 }
 
 async function checkForUpdates(options) {
   const opts = options || {};
+  if (opts.manual) updateManualPending = true;
   if (updateCheckPromise) return updateCheckPromise;
   updateCheckPromise = (async () => {
     const cached = settings?.saved?.lastUpdateRelease;
     const cacheAge = Date.now() - Date.parse(settings?.saved?.lastUpdateCheckAt || '');
     let latest = cached;
-    if (opts.manual || !latest || !Number.isFinite(cacheAge) || cacheAge >= UPDATE_CHECK_MS) {
+    const isManual = () => !!(opts.manual || updateManualPending);
+    if (isManual() || !latest || !Number.isFinite(cacheAge) || cacheAge >= UPDATE_CHECK_MS) {
       latest = await fetchLatestRelease();
       settings.saved.lastUpdateCheckAt = latest.checkedAt;
       settings.saved.lastUpdateRelease = latest;
       persistSettings(settings.saved);
     }
     const current = app.getVersion();
-    if (compareVersions(latest.version, current) <= 0) {
-      if (opts.manual) {
+    const skipPrerelease = latest.prerelease && !isPrereleaseVersion(current);
+    if (skipPrerelease || compareVersions(latest.version, current) <= 0) {
+      if (isManual()) {
         await showMessageBox({
           type: 'info', title: '检查更新',
           message: '当前已经是最新版本',
@@ -210,15 +189,16 @@ async function checkForUpdates(options) {
       }
       return { available: false, current, latest: latest.version };
     }
-    if (!opts.manual && settings.saved.lastUpdatePromptVersion === latest.version) {
+    if (!isManual() && settings.saved.lastUpdatePromptVersion === latest.version) {
       return { available: true, suppressed: true, current, latest: latest.version };
     }
-    const links = latest.setupUrl ? [latest.setupUrl, latest.htmlUrl] : [latest.htmlUrl];
+    // 始终重新校验目标 URL（包括来自 settings.json 的缓存值），并优先打开 Release 页面便于核对 SHA256SUMS.txt
+    const releasePageUrl = safeReleaseUrl(latest.htmlUrl);
     const result = await showMessageBox({
       type: 'info',
       title: '发现新版本',
       message: `${APP_NAME} ${latest.version} 已发布`,
-      detail: `当前版本：${current}\n最新版本：${latest.version}\n\n将打开 GitHub 下载页；安装前请核对文件来源。`,
+      detail: `当前版本：${current}\n最新版本：${latest.version}\n\n将打开 GitHub 发布页；安装前请核对文件来源与 SHA256SUMS.txt。`,
       buttons: ['打开下载页', '稍后'],
       defaultId: 0,
       cancelId: 1,
@@ -226,14 +206,14 @@ async function checkForUpdates(options) {
     });
     settings.saved.lastUpdatePromptVersion = latest.version;
     persistSettings(settings.saved);
-    if (result.response === 0) await shell.openExternal(links[0]);
+    if (result.response === 0) await shell.openExternal(releasePageUrl);
     return {
       available: true, opened: result.response === 0,
-      current, latest: latest.version, url: links[0],
+      current, latest: latest.version, url: releasePageUrl,
     };
   })().catch(async error => {
     writeLog(`update check failed: ${error.stack || error.message}`);
-    if (opts.manual) {
+    if (opts.manual || updateManualPending) {
       await showMessageBox({
         type: 'warning', title: '检查更新失败', message: error.message,
       });
@@ -241,6 +221,7 @@ async function checkForUpdates(options) {
     return { available: false, error: error.message };
   }).finally(() => {
     updateCheckPromise = null;
+    updateManualPending = false;
   });
   return updateCheckPromise;
 }
@@ -249,16 +230,22 @@ function scheduleUpdateCheck() {
   setTimeout(() => { checkForUpdates({ manual: false }); }, 5000).unref?.();
 }
 
-function saveWindowBounds(bounds) {
-  if (!settings) return;
-  settings.saved.window = bounds;
-  persistSettings(settings.saved);
+function saveWindowBounds(win) {
+  if (!settings || !win || win.isDestroyed()) return;
+  // getNormalBounds() 在最小化/最大化时返回还原后的正常窗口坐标，不会保存 Windows -32000 坐标
+  const bounds = typeof win.getNormalBounds === 'function' ? win.getNormalBounds() : win.getBounds();
+  if (bounds && Number.isFinite(bounds.x) && Number.isFinite(bounds.y) && bounds.x > -10000 && bounds.y > -10000) {
+    settings.saved.window = bounds;
+    persistSettings(settings.saved);
+  }
 }
 
 function showServerSetup(options) {
   return new Promise((resolve, reject) => {
     const opts = options || {};
-    if (setupWindow) {
+    if (setupWindow && !setupWindow.isDestroyed()) {
+      if (setupWindow.isMinimized()) setupWindow.restore();
+      setupWindow.show();
       setupWindow.focus();
       resolve(null);
       return;
@@ -278,10 +265,18 @@ function showServerSetup(options) {
         contextIsolation: true,
         nodeIntegration: false,
         sandbox: true,
+        devTools: !app.isPackaged,
       },
     });
     setupWindow = win;
     setupResolver = { resolve, reject };
+    win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    win.webContents.on('will-navigate', (event, url) => {
+      if (!isBundledPage(url, 'setup.html')) event.preventDefault();
+    });
+    win.webContents.on('will-redirect', (event, url) => {
+      if (!isBundledPage(url, 'setup.html')) event.preventDefault();
+    });
     win.once('ready-to-show', () => win.show());
     win.on('closed', () => {
       setupWindow = null;
@@ -297,27 +292,21 @@ function showServerSetup(options) {
         purpose: opts.purpose || 'setup',
         serverUrl: opts.serverUrl || DEFAULT_SERVER,
       },
+    }).catch(err => {
+      writeLog(`setup loadFile failed: ${err.message}`);
+      if (setupResolver) {
+        const pending = setupResolver;
+        setupResolver = null;
+        pending.reject(err);
+      }
     });
   });
 }
 
-function isBundledPage(rawUrl, filename) {
-  try {
-    const parsed = new URL(String(rawUrl || ''));
-    if (parsed.protocol !== 'file:') return false;
-    const expected = pathToFileURL(path.join(__dirname, filename)).pathname;
-    if (process.platform === 'win32') {
-      return decodeURIComponent(parsed.pathname).toLowerCase() === decodeURIComponent(expected).toLowerCase();
-    }
-    return decodeURIComponent(parsed.pathname) === decodeURIComponent(expected);
-  } catch (e) {
-    return false;
-  }
-}
-
 ipcMain.handle('admin-setup:submit', async (event, payload) => {
-  const senderUrl = event.senderFrame?.url || '';
-  if (!isBundledPage(senderUrl, 'setup.html')) {
+  if (!setupWindow || setupWindow.isDestroyed()
+      || event.senderFrame !== setupWindow.webContents.mainFrame
+      || !isBundledPage(event.senderFrame?.url, 'setup.html')) {
     return { ok: false, error: '非法请求来源' };
   }
   if (!setupResolver) return { ok: false, error: '设置窗口已经关闭' };
@@ -327,10 +316,11 @@ ipcMain.handle('admin-setup:submit', async (event, payload) => {
   try {
     const serverUrl = normalizeServerUrl(payload.serverUrl);
     await verifyRemoteServer(serverUrl);
+    transitioningWindow = true;
     const pending = setupResolver;
     setupResolver = null;
-    pending.resolve({ mode: 'remote', serverUrl });
-    if (setupWindow) setupWindow.close();
+    pending.resolve({ mode: 'remote', serverUrl, verified: true });
+    if (setupWindow && !setupWindow.isDestroyed()) setupWindow.close();
     return { ok: true };
   } catch (e) {
     return { ok: false, error: e.message };
@@ -338,43 +328,71 @@ ipcMain.handle('admin-setup:submit', async (event, payload) => {
 });
 
 ipcMain.on('admin-setup:cancel', event => {
-  if (isBundledPage(event.senderFrame?.url, 'setup.html') && setupWindow) {
+  if (setupWindow && !setupWindow.isDestroyed()
+      && event.senderFrame === setupWindow.webContents.mainFrame
+      && isBundledPage(event.senderFrame?.url, 'setup.html')) {
     setupWindow.close();
   }
 });
 
 async function loadConnectionError(win, message) {
-  if (!win || win.isDestroyed()) return;
-  await win.loadFile(path.join(__dirname, 'connection.html'), {
-    query: {
-      server: baseUrl || settings?.saved?.serverUrl || '',
-      error: String(message || '连接失败'),
-    },
-  });
+  if (!win || win.isDestroyed() || loadingConnectionError) return;
+  loadingConnectionError = true;
+  try {
+    await win.loadFile(path.join(__dirname, 'connection.html'), {
+      query: {
+        server: baseUrl || settings?.saved?.serverUrl || '',
+        error: String(message || '连接失败'),
+      },
+    });
+    if (!win.isDestroyed() && !win.isVisible()) win.show();
+  } catch (e) {
+    writeLog(`loadConnectionError failed: ${e.message}`);
+  } finally {
+    loadingConnectionError = false;
+  }
 }
 
 async function retryRemoteConnection() {
-  if (!mainWindow || settings.saved.connectionMode !== 'remote' || !baseUrl) return;
+  if (retryingConnection || !mainWindow || mainWindow.isDestroyed()
+      || settings.saved.connectionMode !== 'remote' || !baseUrl) {
+    return;
+  }
+  retryingConnection = true;
   try {
     await verifyRemoteServer(baseUrl);
     await mainWindow.loadURL(baseUrl + '/');
   } catch (e) {
     await loadConnectionError(mainWindow, e.message);
+  } finally {
+    retryingConnection = false;
   }
 }
 
 ipcMain.on('connection:retry', event => {
-  if (!isBundledPage(event.senderFrame?.url, 'connection.html')) return;
-  retryRemoteConnection();
+  if (!mainWindow || mainWindow.isDestroyed()
+      || event.senderFrame !== mainWindow.webContents.mainFrame
+      || !isBundledPage(event.senderFrame?.url, 'connection.html')) {
+    return;
+  }
+  retryRemoteConnection().catch(err => writeLog(`retryRemoteConnection failed: ${err.message}`));
 });
 
 ipcMain.on('connection:settings', event => {
-  if (!isBundledPage(event.senderFrame?.url, 'connection.html')) return;
-  changeConnection();
+  if (!mainWindow || mainWindow.isDestroyed()
+      || event.senderFrame !== mainWindow.webContents.mainFrame
+      || !isBundledPage(event.senderFrame?.url, 'connection.html')) {
+    return;
+  }
+  changeConnection().catch(err => writeLog(`changeConnection failed: ${err.message}`));
 });
 
 ipcMain.on('connection:copy', (event, text) => {
-  if (!isBundledPage(event.senderFrame?.url, 'connection.html')) return;
+  if (!mainWindow || mainWindow.isDestroyed()
+      || event.senderFrame !== mainWindow.webContents.mainFrame
+      || !isBundledPage(event.senderFrame?.url, 'connection.html')) {
+    return;
+  }
   clipboard.writeText(String(text || '').slice(0, 512));
 });
 
@@ -385,6 +403,7 @@ async function ensureCentralConnection() {
         mode: 'remote',
         serverUrl: normalizeServerUrl(settings.saved.serverUrl),
         existing: true,
+        verified: false,
       };
     } catch (e) {
       writeLog(`invalid saved server URL: ${e.message}`);
@@ -395,11 +414,21 @@ async function ensureCentralConnection() {
     serverUrl: settings.saved.serverUrl || DEFAULT_SERVER,
   });
   if (!value) {
+    transitioningWindow = false;
     app.quit();
     return null;
   }
   markRemoteConnection(value.serverUrl);
   return value;
+}
+
+async function clearSessionForServerSwitch() {
+  try {
+    await session.defaultSession.clearStorageData();
+    await session.defaultSession.clearCache();
+  } catch (e) {
+    writeLog(`clearSessionForServerSwitch failed: ${e.message}`);
+  }
 }
 
 async function changeConnection() {
@@ -408,31 +437,25 @@ async function changeConnection() {
     serverUrl: settings.saved.serverUrl || DEFAULT_SERVER,
   });
   if (!value) return;
+  const switchedServer = value.serverUrl !== baseUrl;
   markRemoteConnection(value.serverUrl);
+  if (switchedServer) {
+    await clearSessionForServerSwitch();
+  }
+  if (mainWindow && !mainWindow.isDestroyed()) saveWindowBounds(mainWindow);
+  transitioningWindow = false;
   app.relaunch();
-  app.exit(0);
-}
-
-function isAppUrl(url) {
-  try { return new URL(url).origin === new URL(baseUrl).origin; }
-  catch (e) { return false; }
-}
-
-function isConnectionPage(url) {
-  return isBundledPage(url, 'connection.html');
-}
-
-function externalUrl(url) {
-  return /^https?:\/\//i.test(url) && !isAppUrl(url);
+  app.quit();
 }
 
 function createWindow() {
-  const savedBounds = settings.saved.window || {};
+  const bounds = sanitizeWindowBounds(settings.saved.window, screen.getAllDisplays(), {
+    width: 1440, height: 900, minWidth: 1100, minHeight: 700,
+  });
   const win = new BrowserWindow({
-    width: savedBounds.width || 1440,
-    height: savedBounds.height || 900,
-    x: savedBounds.x,
-    y: savedBounds.y,
+    width: bounds.width,
+    height: bounds.height,
+    ...(bounds.x !== undefined && bounds.y !== undefined ? { x: bounds.x, y: bounds.y } : {}),
     minWidth: 1100,
     minHeight: 700,
     show: false,
@@ -449,17 +472,27 @@ function createWindow() {
     },
   });
   mainWindow = win;
+  transitioningWindow = false;
   win.setMenuBarVisibility(true);
 
   win.webContents.setWindowOpenHandler(({ url }) => {
-    if (isAppUrl(url)) win.loadURL(url);
-    else if (externalUrl(url)) shell.openExternal(url);
+    if (isAppUrl(url)) {
+      win.loadURL(url).catch(err => loadConnectionError(win, err.message));
+    } else if (externalUrl(url)) {
+      openExternalSafe(url);
+    }
     return { action: 'deny' };
   });
   win.webContents.on('will-navigate', (event, url) => {
     if (isAppUrl(url) || isConnectionPage(url)) return;
     event.preventDefault();
-    if (externalUrl(url)) shell.openExternal(url);
+    if (externalUrl(url)) openExternalSafe(url);
+  });
+  win.webContents.on('will-redirect', (event, url) => {
+    if (isAppUrl(url) || isConnectionPage(url)) return;
+    event.preventDefault();
+    writeLog(`blocked redirect outside app origin: ${url}`);
+    if (externalUrl(url)) openExternalSafe(url);
   });
   win.webContents.on('did-fail-load', (event, errorCode, errorDescription,
     validatedURL, isMainFrame) => {
@@ -481,10 +514,15 @@ function createWindow() {
 
   win.once('ready-to-show', () => win.show());
   win.on('close', () => {
-    if (mainWindow) saveWindowBounds(mainWindow.getBounds());
+    if (mainWindow) saveWindowBounds(mainWindow);
   });
   win.on('closed', () => { mainWindow = null; });
   return win;
+}
+
+function navigateMain(pathname) {
+  if (!mainWindow || mainWindow.isDestroyed() || !baseUrl) return;
+  mainWindow.loadURL(baseUrl + pathname).catch(err => loadConnectionError(mainWindow, err.message));
 }
 
 function installMenu() {
@@ -495,16 +533,22 @@ function installMenu() {
         {
           label: '前台报价',
           accelerator: 'CmdOrCtrl+1',
-          click: () => { if (mainWindow) mainWindow.loadURL(baseUrl + '/'); },
+          click: () => navigateMain('/'),
         },
         {
           label: '管理工作台',
           accelerator: 'CmdOrCtrl+2',
-          click: () => { if (mainWindow) mainWindow.loadURL(baseUrl + '/admin/overview'); },
+          click: () => navigateMain('/admin/overview'),
         },
         { type: 'separator' },
-        { label: '打开日志目录', click: () => shell.openPath(logDir()) },
-        { label: '服务器设置…', click: () => { changeConnection(); } },
+        {
+          label: '打开日志目录',
+          click: () => { shell.openPath(logDir()).catch(err => writeLog(`openPath failed: ${err.message}`)); },
+        },
+        {
+          label: '服务器设置…',
+          click: () => { changeConnection().catch(err => writeLog(`changeConnection failed: ${err.message}`)); },
+        },
         { type: 'separator' },
         { label: '退出', role: 'quit' },
       ],
@@ -529,11 +573,11 @@ function installMenu() {
             title: `关于${APP_NAME}`,
             message: APP_NAME,
             detail: `版本 ${app.getVersion()}\n服务器: ${settings?.saved?.serverUrl || '未设置'}`,
-          }),
+          }).catch(() => {}),
         },
         {
           label: '检查更新…',
-          click: () => checkForUpdates({ manual: true }),
+          click: () => { checkForUpdates({ manual: true }); },
         },
       ],
     },
@@ -542,6 +586,9 @@ function installMenu() {
 }
 
 async function bootstrap() {
+  session.defaultSession.setPermissionRequestHandler((_webContents, _permission, callback) => {
+    callback(false);
+  });
   settings = loadSettings();
   initLogging();
   installMenu();
@@ -549,26 +596,39 @@ async function bootstrap() {
   if (!connection) return;
   baseUrl = connection.serverUrl;
   const win = createWindow();
+  // 若离线超过 1.2s 仍未完成验证，先展示窗口避免 12s 黑盒无响应感
+  const revealTimer = setTimeout(() => {
+    if (!win.isDestroyed() && !win.isVisible()) win.show();
+  }, 1200);
   try {
-    await verifyRemoteServer(baseUrl);
+    if (!connection.verified) {
+      await verifyRemoteServer(baseUrl);
+    }
     await win.loadURL(baseUrl + '/');
   } catch (e) {
     await loadConnectionError(win, e.message);
+  } finally {
+    clearTimeout(revealTimer);
   }
   scheduleUpdateCheck();
 }
 
 if (gotLock) {
   app.whenReady().then(bootstrap).catch(async error => {
+    transitioningWindow = false;
     writeLog(error.stack || error.message);
     dialog.showErrorBox(APP_NAME, `${error.message}\n\n日志: ${path.join(logDir(), 'client.log')}`);
     app.quit();
   });
 
   app.on('second-instance', () => {
-    if (!mainWindow) return;
-    if (mainWindow.isMinimized()) mainWindow.restore();
-    mainWindow.focus();
+    const target = (mainWindow && !mainWindow.isDestroyed())
+      ? mainWindow
+      : ((setupWindow && !setupWindow.isDestroyed()) ? setupWindow : null);
+    if (!target) return;
+    if (target.isMinimized()) target.restore();
+    if (!target.isVisible()) target.show();
+    target.focus();
   });
 
   app.on('will-quit', () => {
@@ -579,6 +639,7 @@ if (gotLock) {
   });
 
   app.on('window-all-closed', () => {
+    if (transitioningWindow) return;
     app.quit();
   });
 }

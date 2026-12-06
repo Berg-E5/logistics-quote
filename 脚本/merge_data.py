@@ -33,9 +33,8 @@ import os, os, collections
 
 WEB = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(WEB, "data.json")
-# 定价规则: 优先用公开脱敏版 (公式骨架, 价格已清零), 有完整版就用完整版。
-# 公开版进 GitHub 仓库, 完整版只留在服务器 —— 网站按报价表取价, 两者结果一致。
-RULES_CANDIDATES = ["calc_rules_public.json", "calc_rules.json"]
+# 定价规则: 有完整版 (calc_rules.json) 优先用完整版，否则回退到仓库自带的公开脱敏版。
+RULES_CANDIDATES = ["calc_rules.json", "calc_rules_public.json"]
 RULES = next((os.path.join(WEB, c) for c in RULES_CANDIDATES
               if os.path.exists(os.path.join(WEB, c))), os.path.join(WEB, RULES_CANDIDATES[0]))
 OUT = os.path.join(WEB, "data_v2.js")
@@ -143,10 +142,16 @@ def main():
     print(f"逐国体积除数 覆盖 {divcount} 组, 标记不确定 {uncertaint} 组")
 
     # ---- 币种标注 (仅供参考; 报价表与原计算器全部以人民币计价) ----
-    CUR = {"美国": "USD", "加拿大": "CAD", "墨西哥": "MXN", "澳大利亚": "AUD",
-           "英国": "GBP", "沙特阿拉伯": "SAR", "阿联酋": "AED"}
+    CUR = {
+        "美国": "USD", "加拿大": "CAD", "墨西哥": "MXN", "澳大利亚": "AUD",
+        "英国": "GBP", "沙特阿拉伯": "SAR", "阿联酋": "AED",
+        "波兰": "PLN", "瑞典": "SEK",
+        "法国": "EUR", "德国": "EUR", "意大利": "EUR", "西班牙": "EUR",
+        "比利时": "EUR", "爱尔兰": "EUR", "荷兰": "EUR", "奥地利": "EUR",
+        "葡萄牙": "EUR", "芬兰": "EUR", "希腊": "EUR",
+    }
     for g in data["groups"]:
-        g["currency"] = CUR.get(g["country"], "EUR")
+        g["currency"] = CUR.get(g["country"], "")
         g["fx"] = 0          # 0 = 不做货币换算, 由用户按当天汇率手填
 
     # ---- 尺寸限制 + 附加费 (来自报价表逐国说明) ----
@@ -239,7 +244,7 @@ def main():
     _cnt = _C(g["sheet"] for g in data["groups"])
     payload["meta"] = dict(data.get("meta", {}))
     payload["meta"].update(
-        source="广州市盛途科技渠道整合报价-2026-10-26-2.xlsx",
+        source=os.path.basename(SRC_XLSX) if SRC_XLSX else data.get("meta", {}).get("source", ""),
         channels=len(_cnt),
         groups=len(data["groups"]),
         tiers=len(data["tiers"]),

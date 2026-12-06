@@ -15,6 +15,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const http = require('http');
+const https = require('https');
 const users = require('./users');
 const db = require('./db');
 
@@ -82,24 +83,44 @@ function main() {
     case 'del': {
       if (!arg1) { console.log('用法: node server/user.js del <用户名>'); process.exit(1); }
       const u = users.deleteUser(arg1);
-      try { fs.rmSync(db.scopeDir(u.username), { recursive: true, force: true }); }
-      catch (e) { /* ignore */ }
+      if (users.isValidUsername(u.username)) {
+        try { fs.rmSync(db.scopeDir(u.username), { recursive: true, force: true }); }
+        catch (e) { /* ignore */ }
+      }
       users.appendAudit({ actor: 'cli', action: 'account.delete', target: u.username, details: { ownerAdmin: u.ownerAdmin || null, via: 'cli' } });
       console.log('已删除用户:', u.username);
       break;
     }
     case 'locks':
     case 'unlock': {
-      // 锁定状态在【运行中的服务进程】内存里, 所以必须通过 HTTP 问它,
+      // 锁定状态在【运行中的服务进程】内存里, 所以必须通过 HTTP/HTTPS 问它,
       // 不能直接改本地 Map (那是另一个进程的副本)。
-      const url = process.env.QUOTE_URL || ('http://127.0.0.1:' + defaultPort());
-      const tokenFile = path.join(users.DATA_DIR, 'admin.token');
-      if (!fs.existsSync(tokenFile)) {
-        console.log('找不到管理令牌:', tokenFile);
+      const rawUrl = String(process.env.QUOTE_URL || ('http://127.0.0.1:' + defaultPort())).trim();
+      let endpoint;
+      try {
+        const suffix = cmd === 'unlock' && arg1
+          ? '/api/rate-locks/' + encodeURIComponent(arg1)
+          : '/api/rate-locks';
+        endpoint = new URL(suffix, rawUrl);
+      } catch (e) {
+        console.log('QUOTE_URL 格式不对:', rawUrl);
         process.exit(1);
       }
-      const token = fs.readFileSync(tokenFile, 'utf8').trim();
-      const req = http.request(url + '/api/rate-locks' + (cmd === 'unlock' ? '' : ''), {
+      if (endpoint.protocol !== 'http:' && endpoint.protocol !== 'https:') {
+        console.log('QUOTE_URL 只支持 http:// 或 https://:', rawUrl);
+        process.exit(1);
+      }
+      let token = String(process.env.QUOTE_TOKEN || '').trim();
+      if (!token) {
+        const tokenFile = path.join(users.DATA_DIR, 'admin.token');
+        if (!fs.existsSync(tokenFile)) {
+          console.log('找不到管理令牌:', tokenFile);
+          process.exit(1);
+        }
+        token = fs.readFileSync(tokenFile, 'utf8').trim();
+      }
+      const client = endpoint.protocol === 'https:' ? https : http;
+      const req = client.request(endpoint, {
         method: cmd === 'unlock' ? 'DELETE' : 'GET',
         headers: { 'x-admin-token': token },
       }, (res) => {
@@ -114,14 +135,24 @@ function main() {
             process.exit(1);
           }
           if (cmd === 'unlock') {
-            console.log('已解封', (j && j.cleared) || 0, '条 IP 锁定');
+            if (arg1) {
+              console.log((j && j.cleared) ? ('已解封: ' + arg1) : ('未找到锁定项: ' + arg1));
+            } else {
+              console.log('已解封', (j && j.cleared) || 0, '条锁定记录');
+            }
           } else {
             const locks = (j && j.locks) || [];
-            if (!locks.length) { console.log('没有被锁的 IP'); return; }
-            console.log('IP'.padEnd(40) + '原因'.padEnd(14) + '次数'.padEnd(8) + '剩余');
+            if (!locks.length) { console.log('没有被锁的 IP 或账号'); return; }
+            const kindLabel = {
+              login: 'IP登录失败',
+              register: '注册频繁',
+              account: '账号失败锁定',
+              token: '令牌失败',
+            };
+            console.log('目标(IP/账号)'.padEnd(40) + '原因'.padEnd(14) + '次数'.padEnd(8) + '剩余');
             for (const l of locks) {
-              console.log(l.ip.padEnd(40) +
-                (l.kind === 'login' ? '登录失败' : '注册频繁').padEnd(14) +
+              console.log(String(l.ip).padEnd(40) +
+                (kindLabel[l.kind] || l.kind).padEnd(14) +
                 String(l.count).padEnd(8) + l.remainSec + ' 秒');
             }
           }

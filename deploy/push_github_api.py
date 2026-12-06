@@ -182,6 +182,12 @@ def main():
     tree, items = local_index()
     print("  本地 tree :", tree[:12], "| 文件", len(items))
 
+    if a.dry_run:
+        print("\n(--dry-run, 不上传 blob 也不修改远程分支)")
+        for path, mode, sha in items:
+            print(f"  {mode} {sha[:12]}  {path}")
+        return
+
     # 哪些 blob 远程没有 -> 用 git cat-file 取索引里的原始内容上传
     print("\n[1/3] 传 blob")
     uploaded = 0

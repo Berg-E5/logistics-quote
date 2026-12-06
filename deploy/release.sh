@@ -31,6 +31,10 @@ if ! printf '%s' "$SITE" | grep -Eq '^/[A-Za-z0-9._/-]+$'; then
   echo "站点目录路径不合法: $SITE" >&2
   exit 1
 fi
+if ! printf '%s' "$RELEASE_DIR" | grep -Eq '^/[A-Za-z0-9._/-]+$'; then
+  echo "发布目录路径不合法: $RELEASE_DIR" >&2
+  exit 1
+fi
 
 TMP_README="$(mktemp)"
 cleanup() { rm -f -- "$TMP_README"; }
@@ -58,15 +62,19 @@ ssh "${SSH_OPTS[@]}" "$HOST" "
 set -e
 mkdir -p '$RELEASE_DIR'
 cd '$SITE'
-FILES='server public scripts deploy index.html engine.js LICENSE'
+FILES='server public deploy index.html engine.js LICENSE'
+[ -d scripts ] && FILES=\"\$FILES scripts\"
+[ -d 脚本 ] && FILES=\"\$FILES 脚本\"
+[ -f 使用说明.md ] && FILES=\"\$FILES 使用说明.md\"
+[ -f 部署说明.md ] && FILES=\"\$FILES 部署说明.md\"
 [ -f data/fx.json ] && FILES=\"\$FILES data/fx.json\"
 [ -d data/users/admin ] && FILES=\"\$FILES data/users/admin\"
 tar czf '$RELEASE_DIR/$PKG' \
   --exclude='__pycache__' --exclude='*.pyc' --exclude='*.bak' \
   --exclude='后台地址.txt' --exclude='admin.token' \
-  --exclude='public/data_v2.js' \
+  --exclude='public/data_v2.js' --exclude='changelog.jsonl*' \
   --exclude='sessions.json' --exclude='deploy/quote-install-*.tar.gz' \
-  \$FILES 使用说明.md 部署说明.md
+  \$FILES
 ls -la '$RELEASE_DIR/$PKG'
 "
 

@@ -27,6 +27,8 @@ services:
       PORT: "8792"
       HOST: "0.0.0.0"
       NODE_ENV: "production"
+      # 端口仅绑定到 127.0.0.1 供宿主机 nginx 反代；必须开启以便识别真实客户端 IP 与 HTTPS (Secure Cookie)
+      QUOTE_TRUST_PROXY: "1"
       ADMIN_PASSWORD: "${ADMIN_PASSWORD:-}"
       QUOTE_IMPORT_CONCURRENCY: "1"
       QUOTE_IMPORT_PREVIEW_MINUTES: "30"
