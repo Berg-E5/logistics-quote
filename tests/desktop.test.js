@@ -16,13 +16,13 @@ const setupJs = fs.readFileSync(path.join(desktop, 'setup.js'), 'utf8');
 const preload = fs.readFileSync(path.join(desktop, 'preload.js'), 'utf8');
 
 test('Windows 客户端是只包含远程界面的轻量安装包', () => {
-  assert.equal(pkg.version, '1.5.2');
+  assert.equal(pkg.version, '1.5.3');
   assert.equal(pkg.build.extraResources, undefined);
   assert.doesNotMatch(pkg.scripts.start, /prepare:python/);
   assert.doesNotMatch(pkg.scripts.dist, /prepare:python/);
   assert.equal(pkg.build.win.icon, 'assets/icon.ico');
   assert.ok(fs.existsSync(path.join(desktop, 'assets', 'icon.ico')));
-  for (const file of ['main.js', 'helpers.js', 'setup.html', 'setup.js', 'preload.js', 'connection.html', 'connection.js']) {
+  for (const file of ['main.js', 'helpers.js', 'setup.html', 'setup.js', 'preload.js', 'connection.html', 'connection.js', 'loading.html', 'loading.js']) {
     assert.ok(pkg.build.files.includes(file), `missing packaged file: ${file}`);
   }
   assert.equal(fs.existsSync(path.join(desktop, 'scripts', 'prepare-python.ps1')), false);
